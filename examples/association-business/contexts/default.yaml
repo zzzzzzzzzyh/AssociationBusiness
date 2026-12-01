@@ -1,0 +1,4 @@
+name: "default"
+description: "默认通用上下文画像样例"
+profile:
+  scope: "general"

@@ -1,0 +1,5 @@
+# 示范代码仓标签映射样例（供开发侧两跳反查演示）
+mappings:
+  - pattern: "src/modules/billing/**"
+    tags: ["billing", "invoice"]
+always_include_tags: ["global_style"]
