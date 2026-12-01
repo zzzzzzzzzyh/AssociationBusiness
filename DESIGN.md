@@ -63,6 +63,12 @@
 * **M5.1 时效性管理**：支持节点生命周期状态（`DRAFT` / `ACTIVE` / `DEPRECATED`），自动降权过期规则。
 * **M5.2 变更草案提议**：支持 Agent 根据定稿需求或突破基线的代码提交规范更新草案（PR），经人工 Review 后合并生效。
 
+### M6：Web 后台管理工作台（Admin Web UI）
+* **M6.1 系统与层配置管理**：可视化调整 `layers.config.yaml`（增删逻辑层、权重优先级、干预模式、受众与校验开关）、上下文画像字典及模型接入配置（OpenAI 兼容接口，支持零配置降级）。
+* **M6.2 文档上传与 Miner 触发**：支持在 Web 端上传政策/规范文档（PDF、Word、Markdown 等）并触发 `mine:doc` 拆卡流水线，实时查看提取进度与生成 `DRAFT` 卡片。
+* **M6.3 规则卡全生命周期管理**：支持原子节点（`YAML + Markdown`）的在线新建、编辑、删除、`DRAFT → ACTIVE` 审核发布、状态上下线、关联关系维护及规则索引重建。
+* **M6.4 特例裁决与目录运维**：支持在界面中查询/新增/撤销 `Override` 豁免记录，以及浏览器触发全量索引重建与 Schema 校验结果查看。
+
 ---
 
 ## 四、 系统架构设计
@@ -72,7 +78,7 @@
 ```text
 +-----------------------------------------------------------------------------+
 |                        1. 外部宿主与接入层 (Host Clients)                     |
-|   [业务/产品侧：Web工作台、IM机器人、Dify/Coze]   [研发侧：IDE/Cursor、Git CI]  |
+|  [管理后台：Web Admin UI] [业务侧：IM/Dify/Coze] [研发侧：IDE/Cursor、Git CI] |
 +--------------------------------------+--------------------------------------+
                                        |  (MCP Protocol / REST API)
                                        v
@@ -122,6 +128,7 @@ logic-index-engine/                 # 通用开源工程根目录
 │   ├── core/                       # 核心引擎：层配置解析、YAML+MD加载、Schema校验、图谱与Manifest构建
 │   ├── miner/                      # 冷启动逆向提取器（CLI）：AST预筛、长文档拆卡、Sanitizer净化与DRAFT生成
 │   ├── mcp-server/                 # 标准 MCP Server：对外暴露统一查询、反查与Override工具
+│   ├── web/                        # Web 后台管理界面：配置调整、文档上传与Miner触发、规则编辑与DRAFT审核
 │   └── adapters/                   # 面向业务侧 / 研发侧的 Prompt 模板、审查工作流与 GitHub Action
 ├── examples/                       # 开箱即用的多领域规则包示例
 │   └── association-business/       # 【领域实例】把“政策规范 + 业务基线”作为两层逻辑层接入
@@ -143,12 +150,13 @@ logic-index-engine/                 # 通用开源工程根目录
 * **全文检索（BM25）**：利用 SQLite 原生 **FTS5** 虚表实现关键词打分；中文通过“应用层预分词（如 jieba/segmentit）”或内置 `trigram` 分词器解决原生空格分词限制；
 * **向量语义匹配**：5000 条以内规范体量默认将 `Float32Array` 向量以 `BLOB` 存表并在内存做精确余弦点积（1~3ms、零原生跨平台编译依赖），也可选配 `sqlite-vec` 扩展做 SQL KNN 查询。
 
-#### B. 自然语言四步召回漏斗（业务侧）
-1. **硬过滤与必读保底**：按 `status=ACTIVE` 与 `context_match`（画像）过滤，并强制注入 `global_style` 全局标签节点；
-2. **规模自适应路由**：
+#### B. 自然语言四步召回漏斗（业务侧）与模型降级策略
+* **统一模型接口与零配置降级**：语义向量化与 `miner` 蒸馏统一对接 **OpenAI 兼容接口**（可配置 `BASE_URL` / `API_KEY` / `MODEL`）；未配置任何模型 Key 时自动零依赖降级，仍可通过 `Manifest` + `Tag` 倒排 + `SQLite FTS5`（BM25）+ 图谱 1 跳正常检索。
+1. **硬过滤与必读保底**：按 `status=ACTIVE` 与 `context_match`（画像）**严格匹配**过滤（规则声明了画像维度但查询未传或不命中则剔除，规则 `context_match` 为空才全局适用），并强制注入 `global_style` 全局标签节点；
+2. **规模自适应路由（标签宽松保召回）**：当业务侧检索未传或仅传部分 `tags` 时按通配放行，避免漏掉规则：
    * **< 500 条规则**：走 **Tag 词典 + 全局轻量 `Manifest` 目录直选**，由模型根据语义直接点选 `tags` 与 `node_ids`（避免跨表达词汇不重合导致的漏召回）；
    * **≥ 500 条规则**：先做 Query 业务词扩展与标签预测，再并发执行 **Tag 倒排 + FTS5 BM25 + 向量相似度** 三路粗排，经 **RRF（倒数排名融合）** 取 Top-30 摘要交模型精筛（向量索引重点编码卡片中的 `常见触发场景` 口语描述，提升命中率）；
-3. **图谱 1 跳补全**：沿 `depends_on` / `conflicts_with` 邻接表自动带出关联业务域节点；
+3. **图谱 1 跳补全与冲突说明**：沿 `depends_on` / `conflicts_with` 邻接表自动带出关联业务域节点；若命中 `conflicts_with` 或跨层冲突，引擎完整返回冲突双方内容、所属层优先级及裁决建议（含替代方案与 `Override` 引导），不静默覆盖；
 4. **整卡读取**：仅拉取最终命中的完整卡片全文，不做文本切块。
 
 ---
@@ -298,6 +306,6 @@ npx logic-index mine:doc --file ./policies/regulation.pdf --layer policy-advisor
 
 | 阶段 | 核心目标 | 交付物 |
 | :--- | :--- | :--- |
-| **Phase 1：通用底座与冷启动 MVP** | 实现多层配置解析、Tag 倒排与 Manifest/图谱构建、基础 MCP Server 及 `mine:code` / `mine:doc` 冷启动 CLI | `@logic-index/core`、`@logic-index/miner`、`@logic-index/mcp-server` 及 `examples/association-business` 示例包 |
+| **Phase 1：通用底座、冷启动与 Web 管理台 MVP** | 实现多层配置解析、Tag 倒排与 Manifest/图谱构建、基础 MCP Server、`mine:code` / `mine:doc` 冷启动 CLI，以及 Web 后台管理界面（调整配置、上传文档提取、规则增删改与 `DRAFT` 审核、`Override` 管理） | `@logic-index/core`、`@logic-index/miner`、`@logic-index/mcp-server`、`@logic-index/web` 及 `examples/association-business` 骨架包 |
 | **Phase 2：双端工具链与 CI 同步** | 完善 `Override` 持久化管理，提供需求预审 Adapter、PR 逻辑审查与漂移检测 GitHub Action | `adapters/business-advisor`、`adapters/dev-guard`、PR Review & Drift Sync Action |
-| **Phase 3：生态与可视化** | 提供轻量 Web 控制台（浏览多层图谱、管理特例留痕、在线审核 DRAFT）、向量插件及多行业规则包 | Web Dashboard、Vector Plugin、多行业 Example Packs |
+| **Phase 3：生态与可视化增强** | 提供多层关系图谱交互式可视化、向量存储扩展插件（如 `sqlite-vec` / `pgvector`）及多行业规则包 | 图谱可视化增强、Vector Plugin、多行业 Example Packs |
