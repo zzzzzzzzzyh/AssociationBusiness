@@ -9,7 +9,11 @@ build/
 *.sqlite-shm
 *.sqlite-wal
 *.db
+*.tsbuildinfo
 generated/
+.logic-index/uploads/
+.logic-index/cache/
+.logic-index/*.sqlite*
 
 # Environment & local secrets
 .env

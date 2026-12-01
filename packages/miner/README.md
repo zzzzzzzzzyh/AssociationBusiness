@@ -1,0 +1,32 @@
+﻿# @logic-index/miner
+
+Reusable code and policy-document mining, plus the `logic-index` CLI. Every generated card has `DRAFT` status and requires review.
+
+```ts
+import { mineDocument, mineCode } from '@logic-index/miner';
+const nodes = await mineDocument({
+  filePath: './policy.md', rootDir: './knowledge', layer: 'policy-advisory',
+  tags: ['membership'], sourceName: 'Membership policy',
+});
+```
+
+`mineCode` accepts `dir`, `tags`, `layer`, `rootDir`, optional `outDir` (a nodes directory, with layer subdirectories), `tagMapOut`, and `modelConfig`. `mineDocument` accepts `filePath`, `layer`, `rootDir`, optional `tags`, `sourceName`, `effectiveDate`, `maxClauses`, and `modelConfig`. Both return persisted `LogicNode[]`.
+
+Without a complete enabled model configuration, no network calls occur. Code drafts use extracted state labels, guard messages, authorization markers, and test titles. These drafts cannot infer business meaning missing from source text. Configured model failures surface as errors; they do not silently fall back. Code distillation is cached under `<rootDir>/.logic-index/miner-cache/` using signal, scope, and model settings. Duplicate rule bodies are merged. Repeated mining uses stable card IDs; review generated output before publishing it.
+
+Document extraction uses batches of 12 clauses. Models select batch indices, tags, and alternatives; quotations always come directly from locally extracted clause slices. `extractDocumentClauses` returns `{ clause, text, start, end }[]`; offsets refer to the original Markdown/text string or the text produced by the Python helper. Structural filtering omits preambles and appendices; review extraction for documents with unusual layouts.
+
+PDF/Word extraction requires Python on PATH and `python -m pip install PyMuPDF python-docx`. The packaged helper is resolved relative to the package, independently of the working directory. Markdown and text need no Python.
+
+The installed TypeScript 7 compiler package no longer exports the legacy `ts.createSourceFile` parser. This implementation uses its `typescript/unstable/sync` native compiler API and `typescript/unstable/ast` traversal API to obtain real source ASTs. Python, Java, and Go use lightweight line-based heuristics.
+
+CLI:
+
+```sh
+logic-index mine:code --dir ./src --tags billing,invoice --layer business-baseline --root ./knowledge --tag-map ./.logic-index/tag-map.yaml
+logic-index mine:doc --file ./policy.md --layer policy-advisory --root ./knowledge --source Policy
+logic-index lint --root ./knowledge
+logic-index build --root ./knowledge --db .logic-index/index.sqlite
+```
+
+`build` validates the workspace, persists the SQLite index, and writes `generated/manifest.json`. Relative `--db` paths resolve under `--root`. Lint failures and invalid command options exit nonzero.
