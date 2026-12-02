@@ -2,7 +2,6 @@ import { matchesGlob } from 'node:path';
 import { loadModelConfig } from './config.js';
 import { EmbeddingClient } from './embedding.js';
 import { SqliteIndexStore, type IndexStore } from './store.js';
-import { matchesContext } from './context.js';
 import { RuleWorkspace } from './workspace.js';
 import { ManifestEntrySchema, type QueryOptions, type QueryResult, type LogicNode, type ConflictReport } from './types.js';
 
@@ -25,8 +24,7 @@ export class LogicIndexEngine {
 
   private eligible(node: LogicNode, options: QueryOptions) {
     return (node.status === 'ACTIVE' || (options.includeDrafts && node.status === 'DRAFT'))
-      && (!options.layers || options.layers.includes(node.layer))
-      && matchesContext(node.context_match, options.context);
+      && (!options.layers || options.layers.includes(node.layer));
   }
 
   async getIndexManifest(options: QueryOptions = {}) {
@@ -82,10 +80,7 @@ export class LogicIndexEngine {
         const la = layers.get(a.layer)!;
         const lb = layers.get(b.layer)!;
         if (!la || !lb) continue;
-        conflicts.push({
-          nodes: [a, b], layers: [la, lb],
-          suggestion: 'Review both rules, their layer priorities and any listed alternatives.',
-        });
+        conflicts.push({ nodes: [a, b], layers: [la, lb] });
       }
     }
     return { nodes, conflicts };
@@ -137,11 +132,11 @@ export class LogicIndexEngine {
 
   queryNodesWithContext(options: QueryOptions = {}) { return this.query(options, true); }
 
-  async lookupByTags(options: Pick<QueryOptions, 'context'> & { tags: string[]; includeGlobal?: boolean }) {
+  async lookupByTags(options: { tags: string[]; includeGlobal?: boolean }) {
     return this.store.readSnapshot(() => {
       const layers = new Set((this.store.getConfig()?.layers ?? []).filter(layer => layer.enable_tag_lookup).map(layer => layer.id));
       const ids = new Set(this.store.lookupTags(options.tags));
-      return this.store.getNodes().filter(node => layers.has(node.layer) && this.eligible(node, options)
+      return this.store.getNodes().filter(node => layers.has(node.layer) && node.status === 'ACTIVE'
         && (ids.has(node.id) || (options.includeGlobal !== false && global(node))));
     });
   }

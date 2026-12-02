@@ -57,8 +57,8 @@ export async function mineCode(o:MineCodeOptions):Promise<LogicNode[]>{
  const nodes:LogicNode[]=[],rules:RuleInput[]=[],seen=new Set<string>();
  for(const draft of drafts.cards){const body=sanitizeBusinessText(draft.body,extracted.identifiers)||'业务规则待确认。',title=sanitizeBusinessText(draft.title,extracted.identifiers)||'业务规则草稿';if(seen.has(body))continue;seen.add(body);
  const id='CODE-'+createHash('sha256').update(JSON.stringify([resolve(o.dir),o.layer,o.tags,body])).digest('hex').slice(0,20);
- const front=LogicNodeFrontmatterSchema.parse({id,layer:o.layer,title,status:'DRAFT',level:'INVARIANT',tags:o.tags,invariants:[body],code_paths:codePaths});
- if(o.outDir){const filePath=join(o.outDir,o.layer,id+'.md');await mkdir(dirname(filePath),{recursive:true});await writeFile(filePath,'---\n'+stringify(front)+'---\n\n'+body+'\n','utf8');nodes.push({...front,body,filePath,summary:body.slice(0,200)});}else rules.push({...front,body});}
+ const front=LogicNodeFrontmatterSchema.parse({id,layer:o.layer,title,status:'DRAFT',level:'INVARIANT',tags:o.tags,code_paths:codePaths});
+ if(o.outDir){const filePath=join(o.outDir,o.layer,id+'.md');await mkdir(dirname(filePath),{recursive:true});await writeFile(filePath,'---\n'+stringify(front)+'---\n\n'+body+'\n','utf8');nodes.push({...front,body,filePath});}else rules.push({...front,body});}
  if(o.tagMapOut){await mkdir(dirname(o.tagMapOut),{recursive:true});await writeFile(o.tagMapOut,'# DRAFT: review before use\n'+stringify({mappings:[{pattern:'**/*',tags:o.tags}],always_include_tags:['global_style']}),'utf8');}return o.outDir?nodes:importMinedRules(o.rootDir,rules,o.dbPath);
 }
 

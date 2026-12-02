@@ -14,7 +14,6 @@ await engine.rebuildFromWorkspace();
 const result = await engine.queryNodesWithContext({
   query: '开票主体',
   tags: ['invoice'],
-  context: { scope: 'general' },
 });
 console.log(result.nodes, result.conflicts);
 engine.close();
@@ -26,8 +25,8 @@ the rule version and its indexes in one transaction and exports the active
 manifest to `generated/manifest.json`. SQLite stores both current rules and drafts.
 Initialization creates an empty rule database with the default layer.
 
-`searchRules()` matches query, tags and code paths against published rules. Every
-declared context dimension must match. The limit applies to ranked seeds, with
+`searchRules()` matches query, tags and code paths against published rules. Applicability and
+constraints are written in the rule body. The limit applies to ranked seeds, with
 eligible global cards and one-hop neighbors included afterward. Dependencies
 expand in their declared direction. Conflicts expand in both directions and
 include the published cards and both layer priorities. `getRules()` reads active

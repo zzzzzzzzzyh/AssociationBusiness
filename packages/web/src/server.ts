@@ -5,7 +5,7 @@ import {resolve, extname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
-import {LogicIndexEngine, SqliteIndexStore, decodeRuleExchange, encodeRulePack, ruleMarkdown, loadModelConfig, saveModelConfig, RuleWorkspace, RuleWorkspaceError, indexPath, LayersConfigFileSchema, LogicNodeFrontmatterSchema, ModelConfigSchema, ContextSchema, SafeIdSchema} from '@logic-index/core';
+import {LogicIndexEngine, SqliteIndexStore, decodeRuleExchange, encodeRulePack, ruleMarkdown, loadModelConfig, saveModelConfig, RuleWorkspace, RuleWorkspaceError, indexPath, LayersConfigFileSchema, parseRuleData, ModelConfigSchema, SafeIdSchema} from '@logic-index/core';
 import {mineDocument} from '@logic-index/miner';
 export interface WebAdminOptions {rootDir:string; dbPath?:string; host?:string; port?:number}
 class HttpError extends Error {constructor(readonly status:number,message:string){super(message);}}
@@ -13,7 +13,7 @@ const MASK='********';
 const CAP=20*1024*1024;
 async function body(req:IncomingMessage){const chunks:Buffer[]=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>CAP)throw new HttpError(413,'Request exceeds 20 MB');chunks.push(Buffer.from(chunk));}return Buffer.concat(chunks);}
 function json(data:Buffer){try{return JSON.parse(data.toString('utf8'));}catch{throw new HttpError(400,'Invalid JSON');}}
-const Query=z.object({mode:z.enum(['queryNodesWithContext','lookupByTags']).default('queryNodesWithContext'),query:z.string().optional(),tags:z.array(z.string()).default([]),code_paths:z.array(z.string()).optional(),context:ContextSchema.optional(),layers:z.array(SafeIdSchema).optional(),includeDrafts:z.boolean().optional(),includeGlobal:z.boolean().optional(),limit:z.number().int().nonnegative().max(1000).optional()});
+const Query=z.object({mode:z.enum(['queryNodesWithContext','lookupByTags']).default('queryNodesWithContext'),query:z.string().optional(),tags:z.array(z.string()).default([]),code_paths:z.array(z.string()).optional(),layers:z.array(SafeIdSchema).optional(),includeDrafts:z.boolean().optional(),includeGlobal:z.boolean().optional(),limit:z.number().int().nonnegative().max(1000).optional()});
 /** Starts a listening server. Close the returned server to release HTTP and SQLite resources. */
 export async function createWebAdminServer(options:WebAdminOptions){
  const root=resolve(options.rootDir),store=new SqliteIndexStore(indexPath(root,options.dbPath)),engine=new LogicIndexEngine(root,store);
@@ -36,9 +36,9 @@ export async function createWebAdminServer(options:WebAdminOptions){
  if(path==='/api/config/layers'){if(method==='GET')return send(200,workspace.getConfig());if(method==='PUT'){const v=LayersConfigFileSchema.parse(await input());await workspace.configure(v);return send(200,v);}}
  if(path==='/api/config/model'){const old=await loadModelConfig(root);if(method==='GET')return send(200,{...old,apiKey:old.apiKey?MASK:''});if(method==='PUT'){const data=z.record(z.string(),z.unknown()).parse(await input());const v=ModelConfigSchema.parse({...old,...data,apiKey:data.apiKey===undefined||data.apiKey===MASK?old.apiKey:data.apiKey});await saveModelConfig(root,v);return send(200,{...v,apiKey:v.apiKey?MASK:''});}}
  if(path==='/api/nodes'&&method==='GET'){let all=await nodes();for(const key of ['layer','status','tag','q']){const value=url.searchParams.get(key);if(value)all=all.filter(n=>key==='tag'?n.tags.includes(value):key==='q'?JSON.stringify(n).toLowerCase().includes(value.toLowerCase()):n[key as 'layer'|'status']===value);}return send(200,all);}
- if(path==='/api/nodes'&&method==='POST'){const data=await input(),v=LogicNodeFrontmatterSchema.extend({body:z.string()}).parse(data);if((await nodes()).some(n=>n.id===v.id))throw new HttpError(409,'Node ID already exists');return send(201,await workspace.save(v,true));}
+ if(path==='/api/nodes'&&method==='POST'){const data=await input(),v=parseRuleData(data);if((await nodes()).some(n=>n.id===v.id))throw new HttpError(409,'Node ID already exists');return send(201,await workspace.save(v,true));}
  const match=path.match(/^\/api\/nodes\/([^/]+)(\/status)?$/);
- if(match){const id=match[1],old=await find(id);if(match[2]&&method==='PATCH'){const {status}=z.object({status:z.enum(['DRAFT','ACTIVE','DEPRECATED'])}).parse(await input());return send(200,await workspace.setStatus(id,status));}if(!match[2]){if(method==='GET')return send(200,old);if(method==='PUT'){const data=await input();if(data.id!==undefined&&data.id!==id)throw new HttpError(409,'Node ID cannot change');const v=LogicNodeFrontmatterSchema.extend({body:z.string()}).parse({...old,...data,id,summary:data.body!==undefined&&data.body!==old.body?(data.summary===old.summary?undefined:data.summary):(data.summary??old.summary)});return send(200,await workspace.save(v,false));}if(method==='DELETE'){await workspace.remove(id);return send(200,{deleted:true});}}}
+ if(match){const id=match[1],old=await find(id);if(match[2]&&method==='PATCH'){const {status}=z.object({status:z.enum(['DRAFT','ACTIVE','DEPRECATED'])}).parse(await input());return send(200,await workspace.setStatus(id,status));}if(!match[2]){if(method==='GET')return send(200,old);if(method==='PUT'){const data=await input();if(data.id!==undefined&&data.id!==id)throw new HttpError(409,'Node ID cannot change');const v=parseRuleData({...old,...data,id});return send(200,await workspace.save(v,false));}if(method==='DELETE'){await workspace.remove(id);return send(200,{deleted:true});}}}
  if(path==='/api/rules/import'&&method==='POST'){
    const filename=z.string().min(1).parse(url.searchParams.get('filename'));
    const {rules,config}=decodeRuleExchange(filename,await body(req));

@@ -18,4 +18,4 @@ layers:
     audience: ["business", "dev"]
     require_citation: false
     enable_tag_lookup: true
-    description: "核心业务状态机、业务不变量、系统交互风格契约及标准业务标签"
+    description: "核心业务状态机、业务约束、系统交互风格契约及标准业务标签"

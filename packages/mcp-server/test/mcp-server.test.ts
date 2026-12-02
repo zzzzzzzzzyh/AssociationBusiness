@@ -21,9 +21,7 @@ async function seedExample(rootDir: string, dbPath?: string) {
     const workspace = new RuleWorkspace(engine);
     await workspace.configure(await loadLayersConfig(example));
     const rules = await loadNodes(example);
-    await workspace.importStructured(rules.map(rule => rule.status === 'DRAFT'
-      ? { ...rule, context_match: { ...rule.context_match, draft_only: ['example'] } }
-      : rule));
+    await workspace.importStructured(rules);
     for (const rule of rules) {
       if (rule.status === 'ACTIVE') await workspace.setStatus(rule.id, 'ACTIVE');
     }
@@ -76,25 +74,22 @@ test('advertises five tools with input schemas', async t => {
   }
 });
 
-test('manifest, layers, direct reads and strict search expose active rules', async t => {
+test('manifest, layers, direct reads and search expose active rules', async t => {
   const { call, client } = await setup(t);
-  const definitions = await call<{ layers: LayerConfig[]; tags: string[]; context_fields: string[] }>('list_layers');
+  const definitions = await call<{ layers: LayerConfig[]; tags: string[] }>('list_layers');
   assert.deepEqual(definitions.layers.map(layer => layer.id), ['business-baseline', 'policy-advisory']);
   assert.ok(definitions.layers.every(layer => layer.require_review));
-  assert.deepEqual(definitions.context_fields, ['scope']);
+  assert.equal(Object.hasOwn(definitions, 'context_fields'), false);
   assert.deepEqual((await call<{ layers: LayerConfig[] }>('list_layers', { audience: 'dev' })).layers.map(l => l.id), ['business-baseline']);
 
   const manifest = await call<ManifestEntry[]>('get_manifest', { status: 'ACTIVE' });
   assert.deepEqual(manifest.map(entry => entry.id), ['NODE-001']);
-  assert.deepEqual(Object.keys(manifest[0]).sort(), ['code_paths', 'id', 'layer', 'summary', 'tags', 'title']);
+  assert.deepEqual(Object.keys(manifest[0]).sort(), ['code_paths', 'id', 'layer', 'tags', 'title']);
   assert.equal((await client.callTool({ name: 'get_manifest', arguments: { status: 'DRAFT' } })).isError, true);
   assert.deepEqual(await call<QueryResult>('get_rules', { ids: ['POL-001'] }), { nodes: [], conflicts: [] });
   assert.deepEqual((await call<QueryResult>('get_rules', { ids: ['NODE-001'] })).nodes.map(node => node.id), ['NODE-001']);
 
-  for (const context of [undefined, {}, { scope: 'other' }]) {
-    assert.deepEqual(await call<QueryResult>('search_rules', { tags: ['billing'], context }), { nodes: [], conflicts: [] });
-  }
-  const result = await call<QueryResult>('search_rules', { tags: ['billing'], context: { scope: 'general' }, limit: 1 });
+  const result = await call<QueryResult>('search_rules', { tags: ['billing'], limit: 1 });
   assert.deepEqual(result.nodes.map(node => node.id), ['NODE-001']);
   assert.ok(result.nodes[0].body.length);
   assert.equal((await client.callTool({ name: 'search_rules', arguments: { limit: -1 } })).isError, true);

@@ -1,21 +1,19 @@
 import { z } from 'zod';
 export const SafeIdSchema=z.string().regex(/^[\w-]+$/);
 const text=z.string().trim().min(1), strings=z.array(text);
-export const ContextSchema=z.record(z.string(),z.union([text,strings]));
-export type Context=z.infer<typeof ContextSchema>;
 export const LayerConfigSchema=z.object({id:SafeIdSchema,name:text,priority:z.number(),mode:z.enum(['ADVISORY','GUIDANCE','BASELINE']),audience:z.array(z.enum(['business','dev'])).min(1).default(['business','dev']),require_review:z.boolean().default(true),require_citation:z.boolean().default(false),enable_tag_lookup:z.boolean().default(false),description:z.string().default('')});
 export type LayerConfig=z.infer<typeof LayerConfigSchema>;
 export const LayersConfigFileSchema=z.object({version:text,project:text,allow_draft_write:z.boolean().default(false),layers:z.array(LayerConfigSchema).min(1)}).refine(v=>new Set(v.layers.map(l=>l.id)).size===v.layers.length,'Duplicate layer IDs');
 export type LayersConfigFile=z.infer<typeof LayersConfigFileSchema>;
-export const LogicNodeFrontmatterSchema=z.object({id:SafeIdSchema,layer:SafeIdSchema,title:text,level:text,status:z.enum(['DRAFT','ACTIVE','DEPRECATED']),tags:strings.default([]),code_paths:strings.default([]),context_match:z.record(z.string(),strings).default({}),invariants:strings.default([]),alternatives:strings.default([]),citation:z.object({source:z.string().default(''),clause:z.string().default(''),effective_date:z.string().optional(),quote:z.string().optional()}).default({source:'',clause:''}),relations:z.object({depends_on:strings.default([]),conflicts_with:strings.default([])}).default({depends_on:[],conflicts_with:[]}),summary:z.string().optional()});
+export const LogicNodeFrontmatterSchema=z.object({id:SafeIdSchema,layer:SafeIdSchema,title:text,level:text,status:z.enum(['DRAFT','ACTIVE','DEPRECATED']),tags:strings.default([]),code_paths:strings.default([]),citation:z.object({source:z.string().default(''),clause:z.string().default(''),effective_date:z.string().optional(),quote:z.string().optional()}).default({source:'',clause:''}),relations:z.object({depends_on:strings.default([]),conflicts_with:strings.default([])}).default({depends_on:[],conflicts_with:[]})});
 export type LogicNodeFrontmatter=z.infer<typeof LogicNodeFrontmatterSchema>;
-export const LogicNodeSchema=LogicNodeFrontmatterSchema.extend({body:z.string(),filePath:z.string().optional(),summary:z.string()});
+export const LogicNodeSchema=LogicNodeFrontmatterSchema.extend({body:z.string(),filePath:z.string().optional()});
 export type LogicNode=z.infer<typeof LogicNodeSchema>;
-export const ManifestEntrySchema=LogicNodeSchema.pick({id:true,layer:true,title:true,tags:true,code_paths:true,summary:true});
+export const ManifestEntrySchema=LogicNodeSchema.pick({id:true,layer:true,title:true,tags:true,code_paths:true});
 export type ManifestEntry=z.infer<typeof ManifestEntrySchema>;
-export const ConflictReportSchema=z.object({nodes:z.tuple([LogicNodeSchema,LogicNodeSchema]),layers:z.tuple([LayerConfigSchema,LayerConfigSchema]),suggestion:text});
+export const ConflictReportSchema=z.object({nodes:z.tuple([LogicNodeSchema,LogicNodeSchema]),layers:z.tuple([LayerConfigSchema,LayerConfigSchema])});
 export type ConflictReport=z.infer<typeof ConflictReportSchema>;
 export const ModelConfigSchema=z.object({baseUrl:z.string().default(''),apiKey:z.string().default(''),chatModel:z.string().default(''),embeddingModel:z.string().default(''),enabled:z.boolean().default(false)});
 export type ModelConfig=z.infer<typeof ModelConfigSchema>;
-export interface QueryOptions {query?:string;tags?:string[];code_paths?:string[];context?:Context;layers?:string[];includeDrafts?:boolean;limit?:number}
+export interface QueryOptions {query?:string;tags?:string[];code_paths?:string[];layers?:string[];includeDrafts?:boolean;limit?:number}
 export interface QueryResult {nodes:LogicNode[];conflicts:ConflictReport[]}

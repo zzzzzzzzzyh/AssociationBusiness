@@ -23,11 +23,32 @@ async function fixture(t:{after:(fn:()=>Promise<void>)=>void}){
  }
  return {root,engine,add,input,config};
 }
-test('strict context requires every dimension, including on graph and global nodes',async t=>{const {engine,add}=await fixture(t);await add('open',{relations:{depends_on:['scoped']}});await add('scoped',{context_match:{region:['CN'],edition:['pro','team']},tags:['global_style']});await engine.rebuildFromWorkspace();assert.deepEqual((await engine.queryNodesWithContext()).nodes.map(n=>n.id),['open']);assert.equal((await engine.queryNodesWithContext({context:{region:'CN'}})).nodes.length,1);assert.equal((await engine.queryNodesWithContext({context:{region:'US',edition:'pro'}})).nodes.length,1);assert.equal((await engine.queryNodesWithContext({context:{region:'CN',edition:['free','pro']}})).nodes.length,2);});
+test('older rule constraints and applicability remain searchable in the body',async t=>{
+ const {root,engine,add}=await fixture(t);
+ const previous=add('old-rule',{body:'Retain the original body.'});
+ const oldRow={...previous,invariants:['Approval limit must hold.'],context_match:{expense_type:['travel','training']},
+  alternatives:['Propose a new process.'],summary:'Obsolete summary'};
+ const store=engine.store as SqliteIndexStore;
+ store.db.prepare('UPDATE nodes SET data=? WHERE id=?').run(JSON.stringify(oldRow),previous.id);
+ await new RuleWorkspace(engine).rebuild();
+ const [rule]=(await engine.searchRules({query:'travel'})).nodes;
+ assert.equal(rule.id,previous.id);
+ assert.match(rule.body,/expense_type：travel 或 training/);
+ assert.match(rule.body,/Approval limit must hold/);
+ assert.match(rule.body,/Retain the original body/);
+ for(const field of ['context_match','invariants','alternatives','summary'])assert.equal(Object.hasOwn(rule,field),false);
+ assert.equal((await engine.searchRules({query:'Obsolete'})).nodes.length,0);
+ const persisted=store.db.prepare('SELECT data FROM nodes WHERE id=?').get(previous.id);
+ assert.equal(JSON.parse(persisted!.data as string).body,rule.body);
+ const legacyFile=join(root,'legacy.md');
+ await writeData(legacyFile,'---\nid: old-file\nlayer: base\ntitle: Older format\nlevel: INVARIANT\nstatus: ACTIVE\ninvariants: [Pay first.]\n---\n\nPay first.\n');
+ const { loadNode }=await import('../src/index.js');
+ assert.equal((await loadNode(legacyFile)).body,'Pay first.');
+});
 test('permissive tags, statuses, global injection and limit',async t=>{const {engine,add}=await fixture(t);await add('a',{tags:['billing']});await add('b',{tags:['other']});await add('style',{tags:['global_style']});await add('draft',{status:'DRAFT'});await add('old',{status:'DEPRECATED',tags:['global']});await engine.rebuildFromWorkspace();for(const tags of [undefined,[],['billing']])assert.equal((await engine.queryNodesWithContext({tags})).nodes.length,3);assert.equal((await engine.queryNodesWithContext({includeDrafts:true})).nodes.length,4);assert.deepEqual((await engine.queryNodesWithContext({tags:['billing'],limit:1})).nodes.map(n=>n.id),['a','style']);await assert.rejects(engine.queryNodesWithContext({limit:-1}));});
-test('one hop only and structured conflicts include both priorities and modes',async t=>{const {engine,add}=await fixture(t);await add('a',{tags:['hit'],relations:{depends_on:['b'],conflicts_with:['policy']}});await add('b',{relations:{depends_on:['c']}});await add('c');await add('policy',{layer:'advice',citation:{source:'Law',clause:'1'}});await engine.rebuildFromWorkspace();const r=await engine.queryNodesWithContext({tags:['hit'],limit:1});assert.deepEqual(r.nodes.map(n=>n.id),['a','b','policy']);assert.equal(r.conflicts.length,1);assert.deepEqual(r.conflicts[0].layers.map(l=>l.priority),[200,100]);assert.match(r.conflicts[0].suggestion,/priorities/);assert.equal(r.conflicts[0].nodes[1].body,'Body policy');});
+test('one hop only and structured conflicts include both priorities and modes',async t=>{const {engine,add}=await fixture(t);await add('a',{tags:['hit'],relations:{depends_on:['b'],conflicts_with:['policy']}});await add('b',{relations:{depends_on:['c']}});await add('c');await add('policy',{layer:'advice',citation:{source:'Law',clause:'1'}});await engine.rebuildFromWorkspace();const r=await engine.queryNodesWithContext({tags:['hit'],limit:1});assert.deepEqual(r.nodes.map(n=>n.id),['a','b','policy']);assert.equal(r.conflicts.length,1);assert.deepEqual(r.conflicts[0].layers.map(l=>l.priority),[200,100]);assert.deepEqual(Object.keys(r.conflicts[0]).sort(),['layers','nodes']);assert.equal(r.conflicts[0].nodes[1].body,'Body policy');});
 test('Chinese FTS ranks relevant cards and handles punctuation safely',async t=>{const {engine,add}=await fixture(t);await add('unrelated',{body:'系统展示样式'});await add('invoice',{title:'资金开票规则',body:'开票主体必须与收款主体一致'});await engine.rebuildFromWorkspace();assert.equal(engine.store.search('开票')[0],'invoice');assert.equal((await engine.queryNodesWithContext({query:'开票',limit:1})).nodes[0].id,'invoice');assert.deepEqual(engine.store.search('" * OR ()'),[]);assert.equal(engine.store.search('票')[0],'invoice');});
-test('tag lookup enforces opt-in layers, contexts and includeGlobal',async t=>{const {engine,add}=await fixture(t);await add('a',{tags:['billing']});await add('style',{tags:['global_style']});await add('scoped',{tags:['billing'],context_match:{region:['CN']}});await add('policy',{layer:'advice',tags:['billing'],citation:{source:'Law',clause:'1'}});await engine.rebuildFromWorkspace();assert.deepEqual((await engine.lookupByTags({tags:['billing']})).map(n=>n.id),['a','style']);assert.equal((await engine.lookupByTags({tags:['billing'],context:{region:'CN'},includeGlobal:false})).length,2);assert.deepEqual(await engine.lookupByTags({tags:[],includeGlobal:false}),[]);});
+test('tag lookup enforces opt-in layers and includeGlobal',async t=>{const {engine,add}=await fixture(t);await add('a',{tags:['billing']});await add('style',{tags:['global_style']});await add('scoped',{tags:['billing'],body:'适用于境内订单。'});await add('policy',{layer:'advice',tags:['billing'],citation:{source:'Law',clause:'1'}});await engine.rebuildFromWorkspace();assert.deepEqual((await engine.lookupByTags({tags:['billing']})).map(n=>n.id),['a','scoped','style']);assert.equal((await engine.lookupByTags({tags:['billing'],includeGlobal:false})).length,2);assert.deepEqual(await engine.lookupByTags({tags:[],includeGlobal:false}),[]);});
 test('initialization ignores rule files, and rebuilding uses persisted SQLite versions',async t=>{
  const {root,input}=await fixture(t);
  const ignored=await saveNode(root,input('file-rule'));
@@ -56,8 +77,8 @@ test('initialization ignores rule files, and rebuilding uses persisted SQLite ve
  ]);
  assert.equal(reopened.getRules([rule.id]).nodes[0].body,'Published body');
  const manifest=JSON.parse(await readFile(join(root,'generated/manifest.json'),'utf8'));
- assert.deepEqual(Object.keys(manifest[0]).sort(),['code_paths','id','layer','summary','tags','title']);
- assert.equal(manifest[0].summary,'Published body');
+ assert.deepEqual(Object.keys(manifest[0]).sort(),['code_paths','id','layer','tags','title']);
+ assert.equal(manifest[0].id,rule.id);
  await rules.setStatus(rule.id,'ACTIVE');
  assert.equal(reopened.getRules([rule.id]).nodes[0].body,'Revision pending');
  assert.deepEqual(reopened.store.getDrafts(),[]);

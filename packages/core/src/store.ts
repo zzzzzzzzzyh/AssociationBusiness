@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { cosineSimilarity } from './embedding.js';
+import { parseRuleData } from './loader.js';
 import { LayersConfigFileSchema, type LayersConfigFile, type LogicNode } from './types.js';
 
 export function tokenizeSearch(text: string): string[] {
@@ -76,8 +77,8 @@ export class SqliteIndexStore implements IndexStore {
 
   readSnapshot<T>(read: () => T): T { return this.transaction('BEGIN', read); }
 
-  getNodes() { return this.db.prepare('SELECT data FROM nodes ORDER BY id').all().map(row => JSON.parse(row.data as string) as LogicNode); }
-  getDrafts() { return this.db.prepare('SELECT data FROM rule_drafts ORDER BY id').all().map(row => JSON.parse(row.data as string) as LogicNode); }
+  getNodes() { return this.db.prepare('SELECT data FROM nodes ORDER BY id').all().map(row => parseRuleData(JSON.parse(row.data as string))); }
+  getDrafts() { return this.db.prepare('SELECT data FROM rule_drafts ORDER BY id').all().map(row => parseRuleData(JSON.parse(row.data as string))); }
 
   lookupTags(tags: string[]) {
     if (!tags.length) return [];
@@ -121,7 +122,7 @@ export class SqliteIndexStore implements IndexStore {
         }
         putNode.run(id, JSON.stringify(node), vector ? Buffer.from(vector.buffer, vector.byteOffset, vector.byteLength) : null);
         if (node.status !== 'ACTIVE') continue;
-        putFts.run(id, tokenizeSearch([node.title, node.body, ...node.tags, ...node.invariants].join(' ')).join(' '));
+        putFts.run(id, tokenizeSearch([node.title, node.body, ...node.tags].join(' ')).join(' '));
         for (const tag of new Set(node.tags)) putTag.run(tag, id);
         for (const type of ['depends_on', 'conflicts_with'] as const) {
           for (const target of new Set(node.relations[type])) putRelation.run(id, target, type);

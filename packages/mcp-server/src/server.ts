@@ -2,7 +2,7 @@ import { resolve } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { ContextSchema, LogicIndexEngine, LogicNodeFrontmatterSchema, RuleWorkspace, SafeIdSchema, SqliteIndexStore, indexPath, sanitizeBusinessText, type LogicNode, type QueryResult } from '@logic-index/core';
+import { LogicIndexEngine, LogicNodeFrontmatterSchema, RuleWorkspace, SafeIdSchema, SqliteIndexStore, indexPath, sanitizeBusinessText, type LogicNode, type QueryResult } from '@logic-index/core';
 
 export interface LogicIndexMcpServerOptions {
   rootDir: string;
@@ -49,15 +49,14 @@ export async function createLogicIndexMcpServer(options: LogicIndexMcpServerOpti
     });
 
     server.registerTool('list_layers', {
-      description: 'List layer definitions, published tags and applicability fields from published rules.',
+      description: 'List layer definitions and tags used by published rules.',
       inputSchema: { audience: z.enum(['business', 'dev']).optional() }, annotations: readOnly,
     }, async ({ audience }) => {
       const definitions = (await engine.listLayers()).filter(layer => !audience || layer.audience.includes(audience));
       const layerIds = new Set(definitions.map(layer => layer.id));
       const published = engine.store.getNodes().filter(node => node.status === 'ACTIVE' && layerIds.has(node.layer));
       const tags = [...new Set(published.flatMap(node => node.tags))].sort();
-      const contextFields = [...new Set(published.flatMap(node => Object.keys(node.context_match)))].sort();
-      return result({ layers: definitions, tags, context_fields: contextFields }, 'layers');
+      return result({ layers: definitions, tags }, 'layers');
     });
 
     server.registerTool('get_manifest', {
@@ -66,9 +65,9 @@ export async function createLogicIndexMcpServer(options: LogicIndexMcpServerOpti
     }, async args => result(engine.getPublishedManifest(args.layers), 'manifest'));
 
     server.registerTool('search_rules', {
-      description: 'Search active rules by query, tags or code paths. Context is matched strictly. Limit applies to ranked seeds.',
+      description: 'Search active rules by query, tags or code paths. Limit applies to ranked seeds.',
       inputSchema: {
-        layers, context: ContextSchema.optional(), query: z.string().optional(),
+        layers, query: z.string().optional(),
         tags: z.array(z.string()).optional(), code_paths: z.array(z.string()).optional(),
         limit: z.number().int().nonnegative().optional(),
       }, annotations: readOnly,
@@ -79,7 +78,7 @@ export async function createLogicIndexMcpServer(options: LogicIndexMcpServerOpti
       inputSchema: { ids: z.array(SafeIdSchema), include_neighbors: z.boolean().optional() }, annotations: readOnly,
     }, async args => result(publicResult(engine.getRules(args.ids, args.include_neighbors)), 'result'));
 
-    const proposal = LogicNodeFrontmatterSchema.omit({ id: true, status: true, summary: true, level: true }).extend({
+    const proposal = LogicNodeFrontmatterSchema.omit({ id: true, status: true, level: true }).extend({
       level: LogicNodeFrontmatterSchema.shape.level.default('INVARIANT'),
       body: z.string().trim().min(1),
       target_rule_id: SafeIdSchema.optional(),
@@ -90,7 +89,7 @@ export async function createLogicIndexMcpServer(options: LogicIndexMcpServerOpti
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     }, async args => {
       const { target_rule_id, ...input } = proposal.parse(args);
-      const businessText = [input.title, input.body, ...input.invariants, ...input.alternatives];
+      const businessText = [input.title, input.body];
       if (businessText.some(value => sanitizeBusinessText(value) !== value.trim())) {
         throw new Error('Rule text contains technical identifiers or paths');
       }

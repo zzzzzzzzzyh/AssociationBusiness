@@ -35,15 +35,15 @@ export async function extractDocumentClauses(filePath:string):Promise<DocumentCl
  clauses.push({clause:number,text:slice,start,end});
  }return clauses;
 }
-const Selection=z.object({clauses:z.array(z.object({index:z.number().int().nonnegative(),tags:z.array(z.string().min(1)).optional(),alternatives:z.array(z.string().min(1)).default([])}))});
+const Selection=z.object({clauses:z.array(z.object({index:z.number().int().nonnegative(),tags:z.array(z.string().min(1)).optional()}))});
 export async function mineDocument(o:MineDocumentOptions):Promise<LogicNode[]>{
  if(o.maxClauses!==undefined&&(!Number.isInteger(o.maxClauses)||o.maxClauses<0))throw new Error('maxClauses must be a non-negative integer');
  const clauses=(await extractDocumentClauses(o.filePath)).slice(0,o.maxClauses),config=o.modelConfig??await loadModelConfig(o.rootDir),rules:RuleInput[]=[];
  for(let offset=0;offset<clauses.length;offset+=12){const batch=clauses.slice(offset,offset+12);
- const selected:z.infer<typeof Selection>=await extractJson(config,'Select actionable business clauses. Return {"clauses":[{"index":0,"tags":[],"alternatives":[]}]}. Indices refer to input batch; do not quote or rewrite source.',batch.map((c,index)=>({index,clause:c.clause,text:c.text})),Selection)??{clauses:batch.map((_,index)=>({index,alternatives:[]}))};
+ const selected:z.infer<typeof Selection>=await extractJson(config,'Select actionable business clauses. Return {"clauses":[{"index":0,"tags":[]}]}. Indices refer to input batch; do not quote or rewrite source.',batch.map((c,index)=>({index,clause:c.clause,text:c.text})),Selection)??{clauses:batch.map((_,index)=>({index}))};
  const seen=new Set<number>();for(const entry of selected.clauses){if(entry.index>=batch.length)throw new Error('Model returned an unknown clause index');if(seen.has(entry.index))continue;seen.add(entry.index);const clause=batch[entry.index];
  const source=o.sourceName??basename(o.filePath),id='DOC-'+createHash('sha256').update(JSON.stringify([source,o.layer,clause.clause,clause.text])).digest('hex').slice(0,20);
- const front=LogicNodeFrontmatterSchema.parse({id,layer:o.layer,title:clause.text.trim().split(/\r?\n/)[0].replace(/^#+\s*/, '').slice(0,120),level:'HIGH_ADVICE',status:'DRAFT',tags:entry.tags?.length?entry.tags:o.tags??[],alternatives:entry.alternatives,citation:{source,clause:clause.clause,quote:clause.text,effective_date:o.effectiveDate??''}});
+ const front=LogicNodeFrontmatterSchema.parse({id,layer:o.layer,title:clause.text.trim().split(/\r?\n/)[0].replace(/^#+\s*/, '').slice(0,120),level:'HIGH_ADVICE',status:'DRAFT',tags:entry.tags?.length?entry.tags:o.tags??[],citation:{source,clause:clause.clause,quote:clause.text,effective_date:o.effectiveDate??''}});
  rules.push({...front,body:clause.text});}
  }return o.workspace?o.workspace.importMined(rules):importMinedRules(o.rootDir,rules,o.dbPath);
 }

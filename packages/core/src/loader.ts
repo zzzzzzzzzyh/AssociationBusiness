@@ -2,8 +2,9 @@ import { readFile, unlink } from 'node:fs/promises';
 import { join, basename } from 'node:path';
 import matter from 'gray-matter';
 import { parse, stringify } from 'yaml';
+import { z } from 'zod';
 import { optionalFiles, writeData } from './config.js';
-import { LogicNodeFrontmatterSchema, type LogicNode, type LogicNodeFrontmatter } from './types.js';
+import { LogicNodeFrontmatterSchema, LogicNodeSchema, type LogicNode, type LogicNodeFrontmatter } from './types.js';
 
 export type RuleInput = LogicNodeFrontmatter & { body: string };
 
@@ -19,13 +20,32 @@ export async function nodeFiles(root: string, directory = 'nodes') {
 
 export function normalizeRule(input: RuleInput): LogicNode {
   const front = LogicNodeFrontmatterSchema.parse(input);
-  const body = input.body.trim();
-  return { ...front, body, summary: front.summary ?? body.replace(/\s+/g, ' ').slice(0, 200) };
+  return { ...front, body: input.body.trim() };
+}
+
+const olderFields = z.object({
+  context_match: z.record(z.string(), z.array(z.string())).optional(),
+  invariants: z.array(z.string()).optional(),
+});
+
+/** Read earlier SQLite rows and Markdown exports without losing business constraints. */
+export function parseRuleData(input: unknown): LogicNode {
+  const node = LogicNodeSchema.parse(input);
+  const older = olderFields.parse(input);
+  const conditions = Object.entries(older.context_match ?? {}).map(([field, values]) =>
+    `- ${field}：${values.length ? values.join(' 或 ') : '无适用值'}`);
+  const lines = new Set(node.body.split(/\r?\n/).map(line => line.trim().replace(/^[-*]\s+/, '')));
+  const constraints = [...new Set(older.invariants?.map(value => value.trim()) ?? [])]
+    .filter(value => value && !lines.has(value));
+  const sections = [node.body.trim()];
+  if (conditions.length) sections.push('### 适用条件（须全部满足）\n' + conditions.join('\n'));
+  if (constraints.length) sections.push('### 规则约束\n' + constraints.map(value => '- ' + value).join('\n'));
+  return { ...node, body: sections.filter(Boolean).join('\n\n') };
 }
 
 export function parseRuleMarkdown(text: string): LogicNode {
   const parsed = matter(text, { engines: { yaml: s => parse(s) } });
-  return normalizeRule({ ...LogicNodeFrontmatterSchema.parse(parsed.data), body: parsed.content });
+  return parseRuleData({ ...parsed.data, body: parsed.content });
 }
 
 export function ruleMarkdown(input: RuleInput) {
