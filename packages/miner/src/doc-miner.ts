@@ -5,10 +5,10 @@ import {fileURLToPath} from 'node:url';
 import {basename,extname} from 'node:path';
 import {createHash} from 'node:crypto';
 import {z} from 'zod';
-import {loadModelConfig,saveNode,LogicNodeFrontmatterSchema,type LogicNode,type ModelConfig} from '@logic-index/core';
+import {loadModelConfig,importMinedRules,type RuleInput,LogicNodeFrontmatterSchema,type LogicNode,type ModelConfig} from '@logic-index/core';
 import {extractJson} from './llm.js';
 export interface DocumentClause{clause:string;text:string;start:number;end:number}
-export interface MineDocumentOptions{filePath:string;layer:string;rootDir:string;tags?:string[];sourceName?:string;effectiveDate?:string;modelConfig?:ModelConfig;maxClauses?:number}
+export interface MineDocumentOptions{filePath:string;layer:string;rootDir:string;tags?:string[];sourceName?:string;effectiveDate?:string;modelConfig?:ModelConfig;maxClauses?:number;dbPath?:string}
 const run=promisify(execFile);
 export async function extractDocumentClauses(filePath:string):Promise<DocumentClause[]>{
  let text:string;const ext=extname(filePath).toLowerCase();
@@ -38,13 +38,13 @@ export async function extractDocumentClauses(filePath:string):Promise<DocumentCl
 const Selection=z.object({clauses:z.array(z.object({index:z.number().int().nonnegative(),tags:z.array(z.string().min(1)).optional(),alternatives:z.array(z.string().min(1)).default([])}))});
 export async function mineDocument(o:MineDocumentOptions):Promise<LogicNode[]>{
  if(o.maxClauses!==undefined&&(!Number.isInteger(o.maxClauses)||o.maxClauses<0))throw new Error('maxClauses must be a non-negative integer');
- const clauses=(await extractDocumentClauses(o.filePath)).slice(0,o.maxClauses),config=o.modelConfig??await loadModelConfig(o.rootDir),nodes:LogicNode[]=[];
+ const clauses=(await extractDocumentClauses(o.filePath)).slice(0,o.maxClauses),config=o.modelConfig??await loadModelConfig(o.rootDir),rules:RuleInput[]=[];
  for(let offset=0;offset<clauses.length;offset+=12){const batch=clauses.slice(offset,offset+12);
  const selected:z.infer<typeof Selection>=await extractJson(config,'Select actionable business clauses. Return {"clauses":[{"index":0,"tags":[],"alternatives":[]}]}. Indices refer to input batch; do not quote or rewrite source.',batch.map((c,index)=>({index,clause:c.clause,text:c.text})),Selection)??{clauses:batch.map((_,index)=>({index,alternatives:[]}))};
  const seen=new Set<number>();for(const entry of selected.clauses){if(entry.index>=batch.length)throw new Error('Model returned an unknown clause index');if(seen.has(entry.index))continue;seen.add(entry.index);const clause=batch[entry.index];
  const source=o.sourceName??basename(o.filePath),id='DOC-'+createHash('sha256').update(JSON.stringify([source,o.layer,clause.clause,clause.text])).digest('hex').slice(0,20);
  const front=LogicNodeFrontmatterSchema.parse({id,layer:o.layer,title:clause.text.trim().split(/\r?\n/)[0].replace(/^#+\s*/, '').slice(0,120),level:'HIGH_ADVICE',status:'DRAFT',tags:entry.tags?.length?entry.tags:o.tags??[],alternatives:entry.alternatives,citation:{source,clause:clause.clause,quote:clause.text,effective_date:o.effectiveDate??''}});
- nodes.push(await saveNode(o.rootDir,{...front,body:clause.text}));}
- }return nodes;
+ rules.push({...front,body:clause.text});}
+ }return importMinedRules(o.rootDir,rules,o.dbPath);
 }
 

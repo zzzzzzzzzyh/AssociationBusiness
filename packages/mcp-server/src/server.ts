@@ -1,8 +1,8 @@
-import { join, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { ContextSchema, LogicIndexEngine, OverrideRecordSchema, SqliteIndexStore } from '@logic-index/core';
+import { ContextSchema, LogicIndexEngine, LogicNodeFrontmatterSchema, RuleWorkspace, SafeIdSchema, SqliteIndexStore, indexPath, loadContextProfiles, sanitizeBusinessText, type LogicNode, type QueryResult } from '@logic-index/core';
 
 export interface LogicIndexMcpServerOptions {
   rootDir: string;
@@ -25,9 +25,7 @@ function result(value: unknown, arrayKey: string): CallToolResult {
  */
 export async function createLogicIndexMcpServer(options: LogicIndexMcpServerOptions): Promise<McpServer> {
   const rootDir = resolve(options.rootDir);
-  const dbPath = options.dbPath === ':memory:' ? ':memory:'
-    : options.dbPath ? resolve(rootDir, options.dbPath) : join(rootDir, '.logic-index', 'index.sqlite');
-  const engine = options.engine ?? new LogicIndexEngine(rootDir, new SqliteIndexStore(dbPath));
+  const engine = options.engine ?? new LogicIndexEngine(rootDir, new SqliteIndexStore(indexPath(rootDir, options.dbPath)));
   const server = new McpServer({ name: '@logic-index/mcp-server', version: '0.1.0' });
   let closed = false;
   const release = () => {
@@ -40,39 +38,64 @@ export async function createLogicIndexMcpServer(options: LogicIndexMcpServerOpti
   const close = server.close.bind(server);
   server.close = async () => { try { await close(); } finally { release(); } };
   try {
-    await engine.rebuildFromWorkspace();
-    const filters = {
-      context: ContextSchema.optional(), layers: z.array(z.string()).optional(),
-      includeDrafts: z.boolean().optional(),
-    };
+    const workspace = new RuleWorkspace(engine);
+    await workspace.initialize();
+    const layers = z.array(SafeIdSchema).optional();
     const readOnly = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
+    const publicRule = ({ filePath: _filePath, ...rule }: LogicNode) => rule;
+    const publicResult = (query: QueryResult) => ({
+      nodes: query.nodes.map(publicRule),
+      conflicts: query.conflicts.map(conflict => ({ ...conflict, nodes: conflict.nodes.map(publicRule) })),
+    });
+
     server.registerTool('list_layers', {
-      description: 'List logic layers by descending priority, optionally filtered by audience.',
+      description: 'List layer definitions, published tags and configured context fields.',
       inputSchema: { audience: z.enum(['business', 'dev']).optional() }, annotations: readOnly,
-    }, async ({ audience }) => result((await engine.listLayers()).filter(layer => !audience || layer.audience.includes(audience)), 'layers'));
-    server.registerTool('get_index_manifest', {
-      description: 'Return lightweight node metadata for routing. Context matches strictly; drafts are excluded by default.',
-      inputSchema: filters, annotations: readOnly,
-    }, async args => result(await engine.getIndexManifest(args), 'manifest'));
-    server.registerTool('query_nodes_with_context', {
-      description: 'Retrieve full rule cards, one-hop dependencies, conflicts and valid overrides with strict context filtering. Limit applies to ranked seeds; global and related nodes may increase the returned count.',
-      inputSchema: { ...filters, query: z.string().optional(), tags: z.array(z.string()).optional(),
-        limit: z.number().int().nonnegative().optional(), refId: z.string().optional() }, annotations: readOnly,
-    }, async args => result(await engine.queryNodesWithContext(args), 'result'));
-    server.registerTool('lookup_by_tags', {
-      description: 'Find active rules in enable_tag_lookup layers by tags, with matching overrides. Includes global rules unless includeGlobal is false.',
-      inputSchema: { tags: z.array(z.string()), context: ContextSchema.optional(),
-        refId: z.string().optional(), includeGlobal: z.boolean().optional() }, annotations: readOnly,
-    }, async args => result(await engine.lookupByTags(args), 'nodes'));
-    server.registerTool('register_override', {
-      description: 'Persist an approved exception to an existing rule scoped to target context, optionally a reference and expiry. Provide a reason and human approver. An existing ID replaces that override.',
-      inputSchema: OverrideRecordSchema.omit({ created_at: true }).extend({ id: OverrideRecordSchema.shape.id.optional() }),
-      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
-    }, async args => result(await engine.registerOverride(args), 'override'));
-    server.registerTool('rebuild_index', {
-      description: 'Validate and rebuild the index after workspace edits. Returns the refreshed manifest.',
-      inputSchema: {}, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-    }, async () => result(await engine.rebuildFromWorkspace(), 'manifest'));
+    }, async ({ audience }) => {
+      const definitions = (await engine.listLayers()).filter(layer => !audience || layer.audience.includes(audience));
+      const tags = [...new Set(engine.getPublishedManifest(definitions.map(layer => layer.id)).flatMap(node => node.tags))].sort();
+      const profiles = await loadContextProfiles(rootDir);
+      const contextFields = [...new Set(profiles.flatMap(profile => Object.keys(profile.profile)))].sort();
+      return result({ layers: definitions, tags, context_fields: contextFields }, 'layers');
+    });
+
+    server.registerTool('get_manifest', {
+      description: 'Return lightweight metadata for active rules, optionally limited to selected layers.',
+      inputSchema: { layers, status: z.literal('ACTIVE').optional() }, annotations: readOnly,
+    }, async args => result(engine.getPublishedManifest(args.layers), 'manifest'));
+
+    server.registerTool('search_rules', {
+      description: 'Search active rules by query, tags or code paths. Context is matched strictly. Limit applies to ranked seeds.',
+      inputSchema: {
+        layers, context: ContextSchema.optional(), query: z.string().optional(),
+        tags: z.array(z.string()).optional(), code_paths: z.array(z.string()).optional(),
+        limit: z.number().int().nonnegative().optional(),
+      }, annotations: readOnly,
+    }, async args => result(publicResult(await engine.searchRules(args)), 'result'));
+
+    server.registerTool('get_rules', {
+      description: 'Read active rule cards by ID, optionally including their active one-hop relations.',
+      inputSchema: { ids: z.array(SafeIdSchema), include_neighbors: z.boolean().optional() }, annotations: readOnly,
+    }, async args => result(publicResult(engine.getRules(args.ids, args.include_neighbors)), 'result'));
+
+    const proposal = LogicNodeFrontmatterSchema.omit({ id: true, status: true, summary: true, level: true }).extend({
+      level: LogicNodeFrontmatterSchema.shape.level.default('INVARIANT'),
+      body: z.string().trim().min(1),
+      target_rule_id: SafeIdSchema.optional(),
+    });
+    server.registerTool('propose_rule', {
+      description: 'Submit a rule draft for human review when draft proposals are enabled.',
+      inputSchema: proposal.shape,
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+    }, async args => {
+      const { target_rule_id, ...input } = proposal.parse(args);
+      const businessText = [input.title, input.body, ...input.invariants, ...input.alternatives];
+      if (businessText.some(value => sanitizeBusinessText(value) !== value.trim())) {
+        throw new Error('Rule text contains technical identifiers or paths');
+      }
+      const draft = await workspace.propose(input, target_rule_id);
+      return result({ id: draft.id, status: draft.status }, 'draft');
+    });
     return server;
   } catch (error) {
     await server.close();

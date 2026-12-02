@@ -1,6 +1,6 @@
-﻿# @logic-index/miner
+# @logic-index/miner
 
-Reusable code and policy-document mining, plus the `logic-index` CLI. Every generated card has `DRAFT` status and requires review.
+Reusable code and policy-document mining, plus the `logic-index` CLI. Generated cards require review by default. When the target layer sets `require_review: false`, validated cards are published to the shared index. Exporting code cards to a separate `--out` directory produces drafts.
 
 ```ts
 import { mineDocument, mineCode } from '@logic-index/miner';
@@ -10,9 +10,9 @@ const nodes = await mineDocument({
 });
 ```
 
-`mineCode` accepts `dir`, `tags`, `layer`, `rootDir`, optional `outDir` (a nodes directory, with layer subdirectories), `tagMapOut`, and `modelConfig`. `mineDocument` accepts `filePath`, `layer`, `rootDir`, optional `tags`, `sourceName`, `effectiveDate`, `maxClauses`, and `modelConfig`. Both return persisted `LogicNode[]`.
+`mineCode` accepts `dir`, `tags`, `layer`, `rootDir`, optional `sourceRoot` for repository-relative code paths, `outDir` (a nodes directory, with layer subdirectories), `tagMapOut`, and `modelConfig`. `mineDocument` accepts `filePath`, `layer`, `rootDir`, optional `tags`, `sourceName`, `effectiveDate`, `maxClauses`, and `modelConfig`. Both accept an optional `dbPath` to match the Web and MCP database and return persisted `LogicNode[]`.
 
-Without a complete enabled model configuration, no network calls occur. Code drafts use extracted state labels, guard messages, authorization markers, and test titles. These drafts cannot infer business meaning missing from source text. Configured model failures surface as errors; they do not silently fall back. Code distillation is cached under `<rootDir>/.logic-index/miner-cache/` using signal, scope, and model settings. Duplicate rule bodies are merged. Repeated mining uses stable card IDs; review generated output before publishing it.
+Without a complete enabled model configuration, no network calls occur. Code drafts use extracted state labels, guard messages, authorization markers, and test titles. These drafts cannot infer business meaning missing from source text. Configured model failures surface as errors; they do not silently fall back. Code distillation is cached under `<rootDir>/.logic-index/miner-cache/` using signal, scope, and model settings. Duplicate rule bodies are merged. Repeated mining uses stable card IDs; existing cards are preserved on re-import.
 
 Document extraction uses batches of 12 clauses. Models select batch indices, tags, and alternatives; quotations always come directly from locally extracted clause slices. `extractDocumentClauses` returns `{ clause, text, start, end }[]`; offsets refer to the original Markdown/text string or the text produced by the Python helper. Structural filtering omits preambles and appendices; review extraction for documents with unusual layouts.
 
@@ -23,7 +23,7 @@ The installed TypeScript 7 compiler package no longer exports the legacy `ts.cre
 CLI:
 
 ```sh
-logic-index mine:code --dir ./src --tags billing,invoice --layer business-baseline --root ./knowledge --tag-map ./.logic-index/tag-map.yaml
+logic-index mine:code --dir ./src --source-root . --tags billing,invoice --layer business-baseline --root ./knowledge --tag-map ./.logic-index/tag-map.yaml
 logic-index mine:doc --file ./policy.md --layer policy-advisory --root ./knowledge --source Policy
 logic-index lint --root ./knowledge
 logic-index build --root ./knowledge --db .logic-index/index.sqlite

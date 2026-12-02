@@ -1,16 +1,16 @@
 ﻿import {createHash} from 'node:crypto';
 import {readdir,readFile,mkdir,writeFile} from 'node:fs/promises';
-import {join,relative,resolve,dirname} from 'node:path';
+import {join,relative,resolve,dirname,sep,basename} from 'node:path';
 import * as ts from 'typescript/unstable/ast';
 import {API} from 'typescript/unstable/sync';
 import {z} from 'zod';
 import {stringify} from 'yaml';
-import {saveNode,loadModelConfig,LogicNodeFrontmatterSchema,type LogicNode,type ModelConfig} from '@logic-index/core';
+import {importMinedRules,loadModelConfig,type RuleInput,LogicNodeFrontmatterSchema,type LogicNode,type ModelConfig} from '@logic-index/core';
 import {extractJson} from './llm.js';
 import {sanitizeBusinessText} from './sanitizer.js';
 export interface CodeSignal{type:'state'|'guard'|'permission'|'test';file:string;line:number;text:string;messages:string[]}
 export interface CodeSignals{signals:CodeSignal[];identifiers:string[];hash:string}
-export interface MineCodeOptions{dir:string;tags:string[];layer:string;rootDir:string;outDir?:string;tagMapOut?:string;modelConfig?:ModelConfig}
+export interface MineCodeOptions{dir:string;tags:string[];layer:string;rootDir:string;sourceRoot?:string;outDir?:string;tagMapOut?:string;modelConfig?:ModelConfig;dbPath?:string}
 export async function extractCodeSignals(dir:string):Promise<CodeSignals>{
  const signals:CodeSignal[]=[],identifiers=new Set<string>();
  async function walk(folder:string):Promise<void>{
@@ -49,11 +49,16 @@ export async function mineCode(o:MineCodeOptions):Promise<LogicNode[]>{
  try{drafts=Drafts.parse(JSON.parse(await readFile(cache,'utf8')));}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;
  drafts=await extractJson(config,'Distill pure business rules without identifiers or paths. Return {"cards":[{"title":"business rule","body":"constraint"}]}.',extracted.signals,Drafts)??{cards:extracted.signals.map(s=>{const messages=s.messages.map(m=>sanitizeBusinessText(m,extracted.identifiers)).filter(Boolean);const body=s.type==='state'?`允许的业务状态：${messages.join('、')||'待确认'}。`:messages.join('；')||(s.type==='permission'?'业务操作必须经过授权。':'操作须满足业务前置条件，具体条件待确认。');return {title:body.slice(0,80),body};})};
  await mkdir(dirname(cache),{recursive:true});await writeFile(cache,JSON.stringify(drafts),'utf8');}
- const nodes:LogicNode[]=[],seen=new Set<string>();
+ const fromPack=relative(resolve(o.rootDir),resolve(o.dir));
+ const sourceRoot=o.sourceRoot??(fromPack==='..'||fromPack.startsWith('..'+sep)?process.cwd():o.rootDir);
+ const codeRoot=relative(resolve(sourceRoot),resolve(o.dir)).replaceAll('\\','/');
+ if(o.sourceRoot && (codeRoot==='..'||codeRoot.startsWith('../')))throw new Error('Code directory must be inside --source-root');
+ const codePaths=[codeRoot==='..'||codeRoot.startsWith('../')?basename(resolve(o.dir))+'/**':codeRoot?codeRoot+'/**':'**'];
+ const nodes:LogicNode[]=[],rules:RuleInput[]=[],seen=new Set<string>();
  for(const draft of drafts.cards){const body=sanitizeBusinessText(draft.body,extracted.identifiers)||'业务规则待确认。',title=sanitizeBusinessText(draft.title,extracted.identifiers)||'业务规则草稿';if(seen.has(body))continue;seen.add(body);
  const id='CODE-'+createHash('sha256').update(JSON.stringify([resolve(o.dir),o.layer,o.tags,body])).digest('hex').slice(0,20);
- const front=LogicNodeFrontmatterSchema.parse({id,layer:o.layer,title,status:'DRAFT',level:'INVARIANT',tags:o.tags,invariants:[body]});
- if(o.outDir){const filePath=join(o.outDir,o.layer,id+'.md');await mkdir(dirname(filePath),{recursive:true});await writeFile(filePath,'---\n'+stringify(front)+'---\n\n'+body+'\n','utf8');nodes.push({...front,body,filePath,summary:body.slice(0,200)});}else nodes.push(await saveNode(o.rootDir,{...front,body}));}
- if(o.tagMapOut){await mkdir(dirname(o.tagMapOut),{recursive:true});await writeFile(o.tagMapOut,'# DRAFT: review before use\n'+stringify({mappings:[{pattern:'**/*',tags:o.tags}],always_include_tags:['global_style']}),'utf8');}return nodes;
+ const front=LogicNodeFrontmatterSchema.parse({id,layer:o.layer,title,status:'DRAFT',level:'INVARIANT',tags:o.tags,invariants:[body],code_paths:codePaths});
+ if(o.outDir){const filePath=join(o.outDir,o.layer,id+'.md');await mkdir(dirname(filePath),{recursive:true});await writeFile(filePath,'---\n'+stringify(front)+'---\n\n'+body+'\n','utf8');nodes.push({...front,body,filePath,summary:body.slice(0,200)});}else rules.push({...front,body});}
+ if(o.tagMapOut){await mkdir(dirname(o.tagMapOut),{recursive:true});await writeFile(o.tagMapOut,'# DRAFT: review before use\n'+stringify({mappings:[{pattern:'**/*',tags:o.tags}],always_include_tags:['global_style']}),'utf8');}return o.outDir?nodes:importMinedRules(o.rootDir,rules,o.dbPath);
 }
 

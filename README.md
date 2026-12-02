@@ -1,24 +1,39 @@
-# Logic Index Engine
+# LogicIndexEngine
 
-> 通用多层业务逻辑索引与 Agent 指导引擎（Domain-Agnostic Multi-Layer Business Logic Index & Agent Guidance Engine）。
-
-将纯业务规范（政策法规、平台基线、交互契约）与底层代码实现彻底解耦，通过统一业务标签（`tags`）、多层优先级调度、关系图谱、严格上下文画像过滤与特例留痕（`Override`），同时服务**业务需求设计**与**研发代码审查**两类 Agent。
-
-详细架构与数据契约见 [docs/DESIGN.md](./docs/DESIGN.md)。
-
-## 目录结构（Phase 1）
-
-- `packages/core` (`@logic-index/core`): 层配置解析、YAML+MD 卡片加载、Schema Linter、SQLite 索引/图谱与混合检索引擎
-- `packages/mcp-server` (`@logic-index/mcp-server`): 标准 MCP Server，暴露 `list_layers`、`get_index_manifest`、`query_nodes_with_context`、`lookup_by_tags`、`register_override`
-- `packages/miner` (`@logic-index/miner`): 冷启动逆向提取 CLI（`mine:code` / `mine:doc` / `lint` / `build`）
-- `packages/web` (`@logic-index/web`): Web 后台管理界面（层与模型配置、文档上传触发提取、规则卡编辑与 `DRAFT` 审核、`Override` 管理）
-- `examples/association-business`: 双层规则包最小骨架示例
-- `overrides`: Git 可审计的特例裁决存储目录
+维护可审核、可追溯的业务规则，通过 MCP 向需求分析、代码审查等外部 Agent 提供业务上下文。详见 [设计书](./docs/DESIGN.md)。
 
 ## 快速开始
+
+需要 Node.js 22.12 或更新版本和 pnpm。
 
 ```bash
 pnpm install
 pnpm build
 pnpm test
 ```
+
+启动 Web 管理台并打开 http://127.0.0.1:3721。
+
+```bash
+node packages/web/dist/cli.js --root examples/LogicIndexEngine
+```
+
+将下列命令配置为 Agent 的 stdio MCP 服务。Agent 客户端从其他目录启动时，改用脚本和规则包的绝对路径。
+
+```bash
+node packages/mcp-server/dist/cli.js --root examples/LogicIndexEngine
+```
+
+Web 和 MCP 必须指向同一个规则包，默认共用规则包内的 `.logic-index/index.sqlite`。自定义 `--db` 时，两端使用同一个路径。Web 显示发布或停用成功后，运行中的 MCP 在下一次请求即可读到更新。直接编辑 YAML/Markdown 后，在 Web 管理台重建索引，或运行：
+
+```bash
+node packages/miner/dist/cli.js build --root examples/LogicIndexEngine
+```
+
+## 规则维护
+
+- Web 文档提取和 CLI Miner 默认生成待审卡片。逻辑层配置 `require_review: false` 时，校验通过的 Miner 规则自动发布。
+- 已生效规则的待审修订保存在 `drafts/<layer>/<id>.md`，当前发布版保留在 `nodes/`，直到修订审核发布。
+- Agent 使用 `list_layers`、`get_manifest`、`search_rules`、`get_rules` 读取已生效规则。启用规则包顶层的 `allow_draft_write: true` 后，Agent 可用 `propose_rule` 提议待审草稿。
+
+示例规则包位于 [examples/LogicIndexEngine](./examples/LogicIndexEngine)。CLI 提取参数见 [Miner 文档](./packages/miner/README.md)。

@@ -1,6 +1,6 @@
-﻿# @logic-index/core
+# @logic-index/core
 
-TypeScript ESM knowledge-base loading, validation, retrieval and override persistence.
+TypeScript ESM knowledge-base loading, validation, retrieval and rule publication.
 Uses Node's built-in `node:sqlite`; no native addons or C++ toolchain are needed.
 
 ```ts
@@ -20,24 +20,20 @@ console.log(result.nodes, result.conflicts);
 engine.close();
 ```
 
-Call `rebuildFromWorkspace()` before querying a new index and after editing source
-files. Rebuild validates the workspace before replacing index contents and writes
-`generated/manifest.json`. The persisted manifest contains all lifecycle states;
-`getIndexManifest()` defaults to active nodes and supports context/layer filtering.
+For a shared rule pack, use `RuleWorkspace.initialize()` on startup and
+`RuleWorkspace.rebuild()` after direct edits to its files. Publication updates the
+SQLite index in one transaction and exports the active manifest to
+`generated/manifest.json`. Active rules and pending revisions use separate files.
 
-Every declared context dimension must match, including for global and graph nodes.
-General query tags boost ranking without excluding other eligible cards. `limit`
-applies to ranked seeds; active `global`/`global_style` cards and eligible one-hop
-neighbors are returned in addition. Dependencies expand in their declared direction;
-conflicts expand in both directions. Deprecated nodes are never returned, and drafts
-require `includeDrafts: true`. Larger layer priorities take precedence in conflict
-suggestions; both cards and full layer configurations remain in the report.
+`searchRules()` matches query, tags and code paths against published rules. Every
+declared context dimension must match. The limit applies to ranked seeds, with
+eligible global cards and one-hop neighbors included afterward. Dependencies
+expand in their declared direction. Conflicts expand in both directions and
+include the published cards and both layer priorities. `getRules()` reads active
+cards by ID and optionally expands their one-hop neighbors.
 
-`lookupByTags()` returns active cards from explicitly opted-in layers. It returns
-an array of full cards with `overrides` and `isOverridden`. Global cards are included
-unless `includeGlobal: false`. Scoped overrides require matching context and, when
-specified on the record, an exact `refId`. Expired overrides never apply. Files in
-`overrides/` remain the source of truth and are imported on rebuild.
+`lookupByTags()` returns active cards from layers with tag lookup enabled.
+Use `includeGlobal: false` to exclude global cards.
 
 Optional `logic-index.config.json` accepts `{ "model": { "enabled": true,
 "baseUrl": "https://provider.example/v1", "apiKey": "...",

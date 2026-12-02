@@ -172,6 +172,7 @@ LogicIndexEngine/                   # 通用开源工程根目录
 ```yaml
 version: "1.0"
 project: "LogicIndexEngine"
+allow_draft_write: false           # 默认禁用外部 Agent 的提议入口
 
 layers:
   - id: "policy-advisory"
@@ -199,7 +200,7 @@ layers:
 | 内置 Miner（Web 上传或 CLI 导入） | 新增或变更的规则进入待审队列 | 新增或变更的规则通过校验后自动发布 |
 | MCP `propose_rule`（写入口已启用） | 仅生成待审草稿 | 仍仅生成待审草稿，由审核人在 Web 发布 |
 
-所有发布入口共用第 7.2 节的发布流程及校验。修订已生效规则时，待审稿与当前生效版本分别保存，审核发布前继续供应原版本。
+所有发布入口共用第 7.2 节的发布流程及校验。修订已生效规则时，待审稿保存在 `drafts/<layer>/<id>.md`，当前生效版本保留在 `nodes/`。审核发布前继续供应原版本。
 
 ### 5.2 统一原子节点 Schema（`YAML Frontmatter + Markdown`）
 
@@ -285,10 +286,10 @@ relations:
 #### C. 增量 CLI 命令设计
 ```bash
 # 从指定代码目录逆向生成基线草稿（自动携带 code_paths 属性）
-npx logic-index mine:code --dir ./src/modules/billing --tags billing,invoice --layer business-baseline --out ./nodes
+npx logic-index mine:code --dir ./src/modules/billing --source-root . --tags billing,invoice --layer business-baseline --root ./knowledge
 
 # 从外部政策/规范文档拆解生成建议层草稿
-npx logic-index mine:doc --file ./policies/regulation.pdf --layer policy-advisory --out ./nodes
+npx logic-index mine:doc --file ./policies/regulation.pdf --layer policy-advisory --root ./knowledge
 ```
 
 ### 7.2 规范日常维护与静态巡检（Living Sync）
