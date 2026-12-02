@@ -9,21 +9,41 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import type { LayerConfig, LayersConfigFile, LogicNode, ManifestEntry, QueryResult } from '@logic-index/core';
+import { LogicIndexEngine, RuleWorkspace, SqliteIndexStore, indexPath, loadLayersConfig, loadNodes,
+  type LayerConfig, type LayersConfigFile, type LogicNode, type ManifestEntry, type QueryResult } from '@logic-index/core';
 import { createWebAdminServer } from '@logic-index/web';
 import { createLogicIndexMcpServer } from '../src/index.js';
 
 const example = fileURLToPath(new URL('../../../../examples/LogicIndexEngine/', import.meta.url));
+async function seedExample(rootDir: string, dbPath?: string) {
+  const engine = new LogicIndexEngine(rootDir, new SqliteIndexStore(indexPath(rootDir, dbPath)));
+  try {
+    const workspace = new RuleWorkspace(engine);
+    await workspace.configure(await loadLayersConfig(example));
+    const rules = await loadNodes(example);
+    await workspace.importStructured(rules);
+    for (const rule of rules) {
+      if (rule.status === 'ACTIVE') await workspace.setStatus(rule.id, 'ACTIVE');
+    }
+    return engine;
+  } catch (error) {
+    engine.close();
+    throw error;
+  }
+}
+
 async function setup(t: TestContext, dbPath: string | undefined = ':memory:') {
   const rootDir = await mkdtemp(join(tmpdir(), 'logic-index-mcp-'));
 
   await cp(example, rootDir, { recursive: true });
-  const server = await createLogicIndexMcpServer({ rootDir, dbPath });
+  const engine = await seedExample(rootDir, dbPath);
+  const server = await createLogicIndexMcpServer({ rootDir, engine });
 
   const client = new Client({ name: 'integration-test', version: '1.0.0' });
   t.after(async () => {
     await client.close();
     await server.close();
+    engine.close();
     await rm(rootDir, { recursive: true, force: true });
   });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -81,6 +101,7 @@ test('manifest, layers, direct reads and strict search expose active rules', asy
 test('running MCP observes reviewed, revised, automatically published and deprecated rules', async t => {
   const rootDir = await mkdtemp(join(tmpdir(), 'logic-index-publication-'));
   await cp(example, rootDir, { recursive: true });
+  (await seedExample(rootDir)).close();
   const web = await createWebAdminServer({ rootDir, port: 0 });
   const address = web.address();
   assert.ok(address && typeof address !== 'string');

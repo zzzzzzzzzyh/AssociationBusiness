@@ -36,16 +36,17 @@ node packages/miner/dist/cli.js build --root examples/LogicIndexEngine
 - 待审修订与当前发布版分别保存在数据库里，直到修订审核发布。
 - Agent 使用 `list_layers`、`get_manifest`、`search_rules`、`get_rules` 读取已生效规则。在 Web 的逻辑层配置中启用 `allow_draft_write: true` 后，Agent 可用 `propose_rule` 提议待审草稿。
 
-## 导入、导出与升级
+## 导入与导出
 
 在 Web 的「规则导入与导出」页面上传结构化 Markdown 或 ZIP、下载整个规则包。在规则详情中可以下载单条 Markdown。结构化导入保留规则 ID，并采用目标层的审核策略。命令行也支持相同格式：
 
 ```bash
+node packages/miner/dist/cli.js rules:import --root examples/LogicIndexEngine --file examples/LogicIndexEngine/nodes/business-baseline/NODE-001.md
 node packages/miner/dist/cli.js rules:export --root examples/LogicIndexEngine --out rules.zip
 node packages/miner/dist/cli.js rules:export --root examples/LogicIndexEngine --id NODE-001 --out NODE-001.md
 node packages/miner/dist/cli.js rules:import --root ./new-workspace --file rules.zip
 ```
 
-升级旧工作区时，停止旧版 Web 和 MCP，保留原规则目录及配置，启动新版即可一次性迁移规则和待审修订。导入 ZIP 用于跨环境交换规则。需要保留当前审核状态和待审修订时，备份并恢复 SQLite；上传原件、画像文件和模型配置另行备份。
+新数据库只创建默认的 `business-baseline` 层，规则列表从空开始。示例 Markdown 可用上面的命令显式导入，导入其他逻辑层的 Markdown 前先在 Web 中配置对应层。导入 ZIP 可以同时添加缺失的层。需要保留当前审核状态和待审修订时，备份并恢复 SQLite；上传原件、画像文件和模型配置另行备份。
 
 示例规则包位于 [examples/LogicIndexEngine](./examples/LogicIndexEngine)。CLI 提取参数见 [Miner 文档](./packages/miner/README.md)。

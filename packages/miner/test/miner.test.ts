@@ -1,7 +1,7 @@
 ﻿import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,writeFile,readFile,mkdir,cp,rm,readdir} from 'node:fs/promises';
-import {join,resolve} from 'node:path';
+import {mkdtemp,writeFile,readFile,mkdir,rm} from 'node:fs/promises';
+import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
@@ -45,9 +45,12 @@ for(const extension of ['md','txt'])test('Chinese policy '+extension+' preserves
  assert.equal((await mineDocument({filePath,rootDir:root,layer:'policy-advisory',maxClauses:0})).length,0);
 });
 test('CLI lint and build create a persistent SQLite index and manifest',async t=>{
- const root=await fixture(t);await cp(resolve(packageRoot,'../../examples/LogicIndexEngine'),root,{recursive:true});const cli=join(packageRoot,'dist','cli.js');
+ const root=await fixture(t);const cli=join(packageRoot,'dist','cli.js');
  const lint=await run(process.execPath,[cli,'lint','--root',root]);assert.equal(JSON.parse(lint.stdout).valid,true);
- const db=join(root,'custom.sqlite');await run(process.execPath,[cli,'build','--root',root,'--db',db]);assert.ok((await readFile(db)).subarray(0,16).toString().startsWith('SQLite format 3'));assert.ok(JSON.parse(await readFile(join(root,'generated','manifest.json'),'utf8')).length>0);
+ const db=join(root,'custom.sqlite');await run(process.execPath,[cli,'build','--root',root,'--db',db]);assert.ok((await readFile(db)).subarray(0,16).toString().startsWith('SQLite format 3'));assert.deepEqual(JSON.parse(await readFile(join(root,'generated','manifest.json'),'utf8')),[]);
+ const sample=join(packageRoot,'../../examples/LogicIndexEngine/nodes/business-baseline/NODE-001.md');
+ const imported=await run(process.execPath,[cli,'rules:import','--root',root,'--db',db,'--file',sample]);
+ assert.equal(JSON.parse(imported.stdout).pending,1);
  await assert.rejects(run(process.execPath,[cli,'mine:doc','--root',root]),/Missing --file/);
 });
 test('model batching, cache and hallucinated document quotes are locally controlled',async t=>{

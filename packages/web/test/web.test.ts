@@ -12,7 +12,8 @@ test('web admin integration',async()=>{
  try{
  const page=await fetch(base);assert.equal(page.status,200);assert.match(await page.text(),/Logic Index/);
  assert.equal((await fetch(base+'/app.js')).status,200);assert.equal((await fetch(base+'/%2e%2e%2fpackage.json')).status,404);
- const layers=await request('/config/layers');await request('/config/layers','PUT',layers);
+ const layers=await request('/config/layers');assert.deepEqual(await request('/nodes'),[]);
+ const {loadLayersConfig}=await import('@logic-index/core');await request('/config/layers','PUT',{...layers,layers:(await loadLayersConfig(root)).layers});
  await request('/config/model','PUT',{apiKey:'secret',enabled:false});assert.equal((await request('/config/model')).apiKey,'********');await request('/config/model','PUT',{chatModel:'test'});await request('/config/model','PUT',{apiKey:'********'});
  const {loadModelConfig}=await import('@logic-index/core');assert.equal((await loadModelConfig(root)).apiKey,'secret');
  await request('/config/contexts','POST',{name:'web-test',profile:{region:'local'}},201);assert((await request('/config/contexts')).some((p:{name:string})=>p.name==='web-test'));

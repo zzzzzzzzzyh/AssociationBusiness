@@ -91,9 +91,9 @@ LogicIndexEngine/                   # 通用开源工程根目录
 │   └── web/                        # Web 后台管理工作台：配置、文档上传触发提取、规则CRUD与审核
 ├── examples/                       # 开箱即用的多领域规则包示例
 │   └── LogicIndexEngine/           # 【领域实例】“政策规范 + 业务基线”双层规则包示例
-│       ├── layers.config.yaml      # 默认层定义，首次启动导入 SQLite
+│       ├── layers.config.yaml      # 示例层定义，供 Web 配置时参考
 │       ├── contexts/               # 上下文画像字典样例
-│       └── nodes/                  # 示例种子，首次启动读取一次
+│       └── nodes/                  # 结构化 Markdown 示例，通过导入录入
 │           ├── policy-advisory/    # L1：政策规范层（ADVISORY模式）
 │           └── business-baseline/  # L2：业务基线与风格层（BASELINE模式）
 └── docs/
@@ -141,7 +141,7 @@ LogicIndexEngine/                   # 通用开源工程根目录
 ## 五、 核心配置与数据契约
 
 ### 5.1 逻辑层配置
-逻辑层由 Web 写入 SQLite。以下 YAML 为首次初始化及 ZIP 交换的配置格式，示例包含政策规范层和业务基线层。
+逻辑层由 Web 写入 SQLite。以下 YAML 为 ZIP 交换的配置格式，示例包含政策规范层和业务基线层。
 
 ```yaml
 version: "1.0"
@@ -302,7 +302,7 @@ npx logic-index mine:doc --file ./policies/regulation.pdf --layer policy-advisor
 
 结构化导入直接解析文件，避免触发文档拆卡及模型请求。允许直接发布的导入规则会立即加入关键词、标签和关系索引。启用向量时，可通过重建索引补齐向量。Web 提供 **规则导入与导出** 页面、规则详情中的 Markdown 下载，以及 `POST /api/rules/import?filename=...`（请求体为文件字节）、`GET /api/rules/export`（ZIP）、`GET /api/rules/export/<id>`（Markdown）。CLI 提供 `rules:import --file` 和 `rules:export --out [--id]`。
 
-旧版规则包首次打开时，从 `layers.config.yaml`、`nodes/` 和 `drafts/` 一次性迁移，保留已有状态。成功后索引重建和日常维护使用 SQLite。旧文件保留作备份，改动旧文件后需要使用结构化导入入口提交。
+Web、MCP 和索引维护命令在空库首次启动时创建默认逻辑层 `business-baseline`。规则通过 Web 编辑、文档提取、结构化导入或 MCP 草稿提议进入数据库。
 
 ## 八、 开源工程演进路线图
 

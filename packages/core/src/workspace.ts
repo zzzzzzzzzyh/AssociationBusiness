@@ -3,8 +3,8 @@ import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout } from 'node:timers/promises';
-import { loadLayersConfig, loadModelConfig, writeData } from './config.js';
-import { loadNodes, normalizeRule, type RuleInput } from './loader.js';
+import { loadModelConfig, writeData } from './config.js';
+import { normalizeRule, type RuleInput } from './loader.js';
 import type { LogicIndexEngine } from './engine.js';
 import { SqliteIndexStore, type IndexStore } from './store.js';
 import { EmbeddingClient } from './embedding.js';
@@ -146,36 +146,27 @@ export class RuleWorkspace {
     return [...after.nodes.values()].filter(node => node.status === 'ACTIVE').map(node => ManifestEntrySchema.parse(node));
   }
 
-  private async migrate(defaultLayers: string[], embed = true) {
+  private initializeDatabase(defaultLayers: string[]) {
     if (this.store.getConfig()) return;
-    const oldNodes = this.store.getNodes();
-    const files = await loadNodes(this.root);
-    const revisions = await loadNodes(this.root, 'drafts');
-    const source = files.length ? files : oldNodes;
-    for (const records of [source, revisions]) {
-      if (byId(records).size !== records.length) throw new RuleWorkspaceError(400, 'Duplicate rule IDs in legacy data');
+    if (this.store.hasRules()) {
+      throw new RuleWorkspaceError(409, 'This database has rules but no rule configuration. Use an empty database path.');
     }
-    const config = await loadLayersConfig(this.root).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== 'ENOENT') throw error;
-      const ids = [...new Set([...source, ...revisions].map(node => node.layer).concat(defaultLayers))];
-      return LayersConfigFileSchema.parse({
-        version: '1.0', project: 'LogicIndexEngine',
-        layers: this.store.getLegacyLayers() ?? (ids.length ? ids : ['business-baseline'])
-          .map(id => ({ id, name: id, mode: 'BASELINE', priority: 100 })),
-      });
+    const config = LayersConfigFileSchema.parse({
+      version: '1.0',
+      project: 'LogicIndexEngine',
+      layers: [...new Set(defaultLayers.length ? defaultLayers : ['business-baseline'])]
+        .map(id => ({ id, name: id, mode: 'BASELINE', priority: 100 })),
     });
-    const before = readState(this.store, config);
-    const after: RuleState = { config, nodes: new Map(), drafts: new Map() };
-    for (const record of source) setRule(after, normalizeRule(record));
-    for (const record of revisions) setRule(after, normalizeRule({ ...record, status: 'DRAFT' }));
-    await this.commit(before, after, true, embed);
+    this.store.commit([], [], config, true);
   }
 
-  async initialize() { await withWorkspaceWrite(this.root, () => this.migrate([])); }
+  async initialize() {
+    await withWorkspaceWrite(this.root, async () => this.initializeDatabase([]));
+  }
 
   private async change<T>(operation: (state: RuleState) => T, defaultLayers: string[] = [], embed = true) {
     return withWorkspaceWrite(this.root, async () => {
-      await this.migrate(defaultLayers, embed);
+      this.initializeDatabase(defaultLayers);
       const before = readState(this.store, this.getConfig());
       const after: RuleState = { config: before.config, nodes: new Map(before.nodes), drafts: new Map(before.drafts) };
       const result = operation(after);
@@ -186,10 +177,7 @@ export class RuleWorkspace {
 
   async rebuild() {
     return withWorkspaceWrite(this.root, async () => {
-      if (!this.store.getConfig()) {
-        await this.migrate([]);
-        return this.store.getNodes().filter(node => node.status === 'ACTIVE').map(node => ManifestEntrySchema.parse(node));
-      }
+      this.initializeDatabase([]);
       const state = readState(this.store, this.getConfig());
       return this.commit(state, state, true);
     });

@@ -23,7 +23,7 @@ export interface IndexStore {
   getNodes(): LogicNode[];
   getDrafts(): LogicNode[];
   getConfig(): LayersConfigFile | undefined;
-  getLegacyLayers(): unknown;
+  hasRules(): boolean;
   readSnapshot<T>(read: () => T): T;
   lookupTags(tags: string[]): string[];
   search(query: string): string[];
@@ -57,7 +57,10 @@ export class SqliteIndexStore implements IndexStore {
     const config = this.metadata('rule_config');
     return config ? LayersConfigFileSchema.parse(config) : undefined;
   }
-  getLegacyLayers() { return this.metadata('layers'); }
+
+  hasRules() {
+    return Boolean(this.db.prepare('SELECT 1 FROM nodes UNION ALL SELECT 1 FROM rule_drafts LIMIT 1').get());
+  }
 
   private transaction<T>(begin: string, operation: () => T): T {
     this.db.exec(begin);
