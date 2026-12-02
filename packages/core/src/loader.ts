@@ -19,19 +19,31 @@ export async function nodeFiles(root: string, directory = 'nodes') {
 }
 
 export function normalizeRule(input: RuleInput): LogicNode {
-  const front = LogicNodeFrontmatterSchema.parse(input);
+  const front = withLegacySource(LogicNodeFrontmatterSchema.parse(input));
   return { ...front, body: input.body.trim() };
 }
 
+function withLegacySource<T extends LogicNodeFrontmatter>(rule: T): T {
+  const source = rule.citation?.source.trim();
+  if (rule.provenance.source !== undefined || !source) return rule;
+  return { ...rule, provenance: { ...rule.provenance, source } };
+}
+
 const olderFields = z.object({
+  level: z.string().optional(),
   context_match: z.record(z.string(), z.array(z.string())).optional(),
   invariants: z.array(z.string()).optional(),
 });
 
 /** Read earlier SQLite rows and Markdown exports without losing business constraints. */
 export function parseRuleData(input: unknown): LogicNode {
-  const node = LogicNodeSchema.parse(input);
+  const node = withLegacySource(LogicNodeSchema.parse(input));
   const older = olderFields.parse(input);
+  const level = older.level?.trim();
+  if (level) {
+    const tag = /^(INVARIANT|HIGH_ADVICE|GUIDANCE|STYLE)$/i.test(level) ? level.toLowerCase() : level;
+    if (!node.tags.includes(tag)) node.tags = [...node.tags, tag];
+  }
   const conditions = Object.entries(older.context_match ?? {}).map(([field, values]) =>
     `- ${field}：${values.length ? values.join(' 或 ') : '无适用值'}`);
   const lines = new Set(node.body.split(/\r?\n/).map(line => line.trim().replace(/^[-*]\s+/, '')));
@@ -50,7 +62,7 @@ export function parseRuleMarkdown(text: string): LogicNode {
 }
 
 export function ruleMarkdown(input: RuleInput) {
-  const front = LogicNodeFrontmatterSchema.parse(input);
+  const front = withLegacySource(LogicNodeFrontmatterSchema.parse(input));
   return '---\n' + stringify(front) + '---\n\n' + input.body.trim() + '\n';
 }
 

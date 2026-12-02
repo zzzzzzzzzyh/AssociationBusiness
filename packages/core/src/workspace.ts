@@ -61,6 +61,18 @@ function setRule(state: RuleState, rule: LogicNode) {
   }
 }
 
+function setRuleStatus(state: RuleState, candidate: LogicNode, status: LogicNode['status']) {
+  const existing = state.nodes.get(candidate.id);
+  if (status === 'DEPRECATED' && existing && state.drafts.has(candidate.id)) {
+    const rule = { ...existing, status };
+    state.nodes.set(rule.id, rule);
+    return rule;
+  }
+  const rule = { ...candidate, status };
+  setRule(state, rule);
+  return rule;
+}
+
 function requireValid(result: ReturnType<typeof validateRules>) {
   if (!result.valid) throw new RuleWorkspaceError(400, result.errors.map(issue => issue.message).join('; '));
 }
@@ -83,12 +95,20 @@ function changes(before: Map<string, LogicNode>, after: Map<string, LogicNode>, 
 }
 
 function sameContent(a: LogicNode, b: LogicNode) {
-  // Object field order is immaterial. Array order and the exact source quote are preserved.
-  const comparable = ({ status: _status, filePath: _filePath, ...rule }: LogicNode) => JSON.stringify(rule, (_key, value) =>
+  // Import bookkeeping does not make an otherwise identical rule a revision.
+  const comparable = ({ status: _status, filePath: _filePath, provenance, ...rule }: LogicNode) => JSON.stringify({
+    ...rule, source: provenance.source || undefined,
+  }, (_key, value) =>
     value && typeof value === 'object' && !Array.isArray(value)
       ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b)))
       : value);
   return comparable(a) === comparable(b);
+}
+
+type OriginMethod = NonNullable<LogicNode['provenance']['method']>;
+
+function newProvenance(source: string | undefined, method: OriginMethod, createdAt = new Date().toISOString()) {
+  return { source, method, created_at: createdAt };
 }
 
 export class RuleWorkspace {
@@ -153,9 +173,8 @@ export class RuleWorkspace {
     }
     const config = LayersConfigFileSchema.parse({
       version: '1.0',
-      project: 'LogicIndexEngine',
       layers: [...new Set(defaultLayers.length ? defaultLayers : ['business-baseline'])]
-        .map(id => ({ id, name: id, mode: 'BASELINE', priority: 100 })),
+        .map(id => ({ id, name: id, mode: 'BASELINE' })),
     });
     this.store.commit([], [], config, true);
   }
@@ -193,7 +212,10 @@ export class RuleWorkspace {
       if (create && current) throw new RuleWorkspaceError(409, 'Node ID already exists');
       if (!create && !current) throw new RuleWorkspaceError(404, 'Unknown node');
       const layer = layerFor(state.config, input.layer);
-      const rule = normalizeRule({ ...input, status: !layer.require_review && input.status === 'ACTIVE' ? 'ACTIVE' : 'DRAFT' });
+      const provenance = current
+        ? { ...current.provenance, source: input.provenance.source ?? current.provenance.source }
+        : newProvenance(input.provenance.source ?? input.citation?.source, 'manual');
+      const rule = normalizeRule({ ...input, provenance, citation: current?.citation, status: !layer.require_review && input.status === 'ACTIVE' ? 'ACTIVE' : 'DRAFT' });
       setRule(state, rule);
       return rule;
     });
@@ -201,39 +223,49 @@ export class RuleWorkspace {
 
   async setStatus(id: string, status: LogicNode['status']) {
     return this.change(state => {
-      const existing = state.nodes.get(id);
-      const candidate = state.drafts.get(id) ?? existing;
+      const candidate = state.drafts.get(id) ?? state.nodes.get(id);
       if (!candidate) throw new RuleWorkspaceError(404, 'Unknown node');
-      if (status === 'DEPRECATED' && existing && state.drafts.has(id)) {
-        const rule = { ...existing, status };
-        state.nodes.set(id, rule);
-        return rule;
-      }
-      const rule = { ...candidate, status };
-      setRule(state, rule);
-      return rule;
+      return setRuleStatus(state, candidate, status);
     });
   }
 
   async remove(id: string) {
-    await this.change(state => {
-      const draft = state.drafts.delete(id);
-      if (!state.nodes.delete(id) && !draft) throw new RuleWorkspaceError(404, 'Unknown node');
+    await this.applyBatch([id], 'delete');
+  }
+
+  async applyBatch(ids: string[], action: 'publish' | 'deprecate' | 'delete') {
+    return this.change(state => {
+      const affected: string[] = [];
+      for (const id of new Set(ids)) {
+        const candidate = state.drafts.get(id) ?? state.nodes.get(id);
+        if (!candidate) throw new RuleWorkspaceError(404, `Unknown rule: ${id}`);
+        if (action === 'delete') {
+          state.nodes.delete(id);
+          state.drafts.delete(id);
+        } else if (action === 'publish' && candidate.status !== 'ACTIVE') {
+          setRuleStatus(state, candidate, 'ACTIVE');
+        } else if (action === 'deprecate' && state.nodes.get(id)?.status === 'ACTIVE') {
+          setRuleStatus(state, candidate, 'DEPRECATED');
+        } else {
+          continue;
+        }
+        affected.push(id);
+      }
+      return affected;
     });
   }
 
-  async propose(input: Omit<RuleInput, 'id' | 'status'>, targetId?: string) {
+  async propose(input: Omit<RuleInput, 'id' | 'status' | 'provenance' | 'citation'> & { source?: string }, targetId?: string) {
     return this.change(state => {
-      if (!state.config.allow_draft_write) throw new RuleWorkspaceError(403, 'Draft proposals are disabled');
-      const layer = layerFor(state.config, input.layer);
-      if (layer.require_citation && (!input.citation.source.trim() || !input.citation.clause.trim())) {
-        throw new RuleWorkspaceError(400, 'Citation source and clause are required');
-      }
+      layerFor(state.config, input.layer);
       if (targetId) {
         if (state.nodes.get(targetId)?.status !== 'ACTIVE') throw new RuleWorkspaceError(404, 'Unknown active rule');
         if (state.drafts.has(targetId)) throw new RuleWorkspaceError(409, 'A revision is already awaiting review');
       }
-      const rule = normalizeRule({ ...input, id: targetId ?? 'RULE-' + randomUUID(), status: 'DRAFT' });
+      const { source, ...fields } = input;
+      const previous = targetId ? state.nodes.get(targetId) : undefined;
+      const provenance = previous?.provenance ?? newProvenance(source, 'mcp');
+      const rule = normalizeRule({ ...fields, provenance, citation: previous?.citation, id: targetId ?? 'RULE-' + randomUUID(), status: 'DRAFT' });
       setRule(state, rule);
       return rule;
     });
@@ -244,7 +276,8 @@ export class RuleWorkspace {
       const previous = state.drafts.get(input.id) ?? state.nodes.get(input.id);
       if (previous) return previous;
       const layer = layerFor(state.config, input.layer);
-      const rule = normalizeRule({ ...input, status: layer.require_review ? 'DRAFT' : 'ACTIVE' });
+      const provenance = newProvenance(input.provenance.source ?? input.citation?.source, input.provenance.method ?? 'package', input.provenance.created_at);
+      const rule = normalizeRule({ ...input, provenance, status: layer.require_review ? 'DRAFT' : 'ACTIVE' });
       setRule(state, rule);
       return rule;
     }), rules.map(rule => rule.layer));
@@ -265,9 +298,14 @@ export class RuleWorkspace {
         if (seen.has(input.id)) throw new RuleWorkspaceError(400, `Duplicate rule ID: ${input.id}`);
         seen.add(input.id);
         const layer = layerFor(state.config, input.layer);
-        const rule = normalizeRule({ ...input, status: layer.require_review || input.status === 'DEPRECATED' ? 'DRAFT' : 'ACTIVE' });
-        const draft = state.drafts.get(rule.id);
-        const current = state.nodes.get(rule.id);
+        const draft = state.drafts.get(input.id);
+        const current = state.nodes.get(input.id);
+        const previous = draft ?? current;
+        const imported = input.provenance;
+        const provenance = previous
+          ? { ...previous.provenance, source: imported.source ?? previous.provenance.source }
+          : newProvenance(imported.source, imported.method ?? 'package', imported.created_at);
+        const rule = normalizeRule({ ...input, provenance, status: layer.require_review || input.status === 'DEPRECATED' ? 'DRAFT' : 'ACTIVE' });
         if ((draft && sameContent(rule, draft)) || (current && sameContent(rule, current))) {
           counts.skipped++;
           continue;

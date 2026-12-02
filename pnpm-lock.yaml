@@ -41,10 +41,6 @@ importers:
       zod:
         specifier: ^4.1.0
         version: 4.6.7
-    devDependencies:
-      '@logic-index/web':
-        specifier: workspace:*
-        version: link:../web
 
   packages/miner:
     dependencies:
@@ -69,12 +65,19 @@ importers:
       '@logic-index/core':
         specifier: workspace:*
         version: link:../core
+      '@logic-index/mcp-server':
+        specifier: workspace:*
+        version: link:../mcp-server
       '@logic-index/miner':
         specifier: workspace:*
         version: link:../miner
       zod:
         specifier: ^4.1.0
         version: 4.6.7
+    devDependencies:
+      '@modelcontextprotocol/sdk':
+        specifier: ^1.12.0
+        version: 1.32.2(zod@4.6.7)
 
 packages:
 

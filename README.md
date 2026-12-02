@@ -18,13 +18,28 @@ pnpm test
 node packages/web/dist/cli.js --root examples/LogicIndexEngine
 ```
 
-将下列命令配置为 Agent 的 stdio MCP 服务。Agent 客户端从其他目录启动时，改用脚本和规则包的绝对路径。
+Web 服务同时提供 Streamable HTTP MCP。管理台是 `/`，MCP 是同一地址下的 `/mcp`。在客户端添加：
+
+```json
+{
+  "mcpServers": {
+    "logic-index": {
+      "type": "http",
+      "url": "http://127.0.0.1:3721/mcp"
+    }
+  }
+}
+```
+
+Web 默认只监听本机。可用 `--port` 调整端口。需要远程接入时，建议保持 Web 监听本机，通过 HTTPS 反向代理仅发布 `/mcp`，并设置 `LOGIC_INDEX_MCP_TOKEN`。客户端发送 `Authorization: Bearer <token>`。Web 监听非回环地址时，`/mcp` 需要配置令牌才能使用。
+
+只支持 stdio 的客户端仍可使用下列命令。客户端从其他目录启动时，用脚本和规则包的绝对路径。
 
 ```bash
 node packages/mcp-server/dist/cli.js --root examples/LogicIndexEngine
 ```
 
-Web 和 MCP 使用同一个规则包目录，默认共用该目录下的 `.logic-index/index.sqlite`。自定义 `--db` 时，两端使用同一个路径。SQLite 保存规则、待审修订和层配置，同时提供索引。Web 返回发布或停用成功后，运行中的 MCP 下一次查询即可看到更新。需要重建索引时，从现有 SQLite 规则重建：
+Web 上的 MCP 直接使用管理台的规则库。单独运行 MCP 时，`--root` 和可选的 `--db` 与 Web 保持一致。SQLite 保存规则、待审修订和层配置，同时提供索引。Web 返回发布或停用成功后，运行中的 MCP 下一次查询即可看到更新。需要重建索引时，从现有 SQLite 规则重建：
 
 ```bash
 node packages/miner/dist/cli.js build --root examples/LogicIndexEngine
@@ -34,7 +49,7 @@ node packages/miner/dist/cli.js build --root examples/LogicIndexEngine
 
 - Web 文档提取和 CLI Miner 默认生成待审卡片。逻辑层配置 `require_review: false` 时，校验通过的 Miner 规则自动发布。
 - 待审修订与当前发布版分别保存在数据库里，直到修订审核发布。
-- Agent 使用 `list_layers`、`get_manifest`、`search_rules`、`get_rules` 读取已生效规则。在 Web 的逻辑层配置中启用 `allow_draft_write: true` 后，Agent 可用 `propose_rule` 提议待审草稿。
+- Agent 使用 `list_layers`、`get_manifest`、`search_rules`、`get_rules` 读取已生效规则。Agent 可直接调用 `propose_rule` 提交规则，提交后进入 Web 待审队列。
 
 ## 导入与导出
 

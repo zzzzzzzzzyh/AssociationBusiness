@@ -22,7 +22,6 @@ export function validateRules(nodes: Iterable<LogicNode>, config?: LayersConfigF
   ids.set(n.id,n);
   const layer=config?.layers.find(l=>l.id===n.layer);
   if(config&&!layer)errors.push({code:'UNKNOWN_LAYER',message:`${n.id}: unknown layer ${n.layer}`});
-  if(check(n)&&layer?.require_citation&&(!n.citation.source.trim()||!n.citation.clause.trim()))errors.push({code:'CITATION',message:`${n.id}: citation.source and citation.clause required`});
  }
  for(const n of ids.values())if(check(n))for(const id of [...n.relations.depends_on,...n.relations.conflicts_with])if(!ids.has(id))errors.push({code:'RELATION_TARGET',message:`${n.id}: missing target ${id}`});
  const visited=new Set<string>(),visiting=new Set<string>();

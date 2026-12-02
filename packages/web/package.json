@@ -21,7 +21,11 @@
   },
   "dependencies": {
     "@logic-index/core": "workspace:*",
+    "@logic-index/mcp-server": "workspace:*",
     "@logic-index/miner": "workspace:*",
     "zod": "^4.1.0"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0"
   }
 }

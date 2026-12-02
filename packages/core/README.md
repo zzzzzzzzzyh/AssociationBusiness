@@ -32,12 +32,14 @@ expand in their declared direction. Conflicts expand in both directions and
 include the published cards and both layer priorities. `getRules()` reads active
 cards by ID and optionally expands their one-hop neighbors.
 
-`lookupByTags()` returns active cards from layers with tag lookup enabled.
+`lookupByTags()` returns active cards from all layers.
 Use `includeGlobal: false` to exclude global cards.
 
-Optional `logic-index.config.json` accepts `{ "model": { "enabled": true,
-"baseUrl": "https://provider.example/v1", "apiKey": "...",
-"chatModel": "...", "embeddingModel": "..." } }`. No configuration disables network
+In `logic-index.config.json`, `model.enabled` controls all model calls. Configure
+chat with `chatBaseUrl`, `chatApiKey` and `chatModel`, and vector search with
+`embeddingBaseUrl`, `embeddingApiKey` and `embeddingModel`. Control them separately
+with `chatEnabled` and `embeddingEnabled`. Legacy shared connection settings remain
+the default until a model-specific connection is configured. No configuration disables network
 calls. Enabled embedding configurations surface provider errors instead of silently
 replacing a working index with missing vectors. API keys are persisted as supplied;
 keep local model settings out of source control.

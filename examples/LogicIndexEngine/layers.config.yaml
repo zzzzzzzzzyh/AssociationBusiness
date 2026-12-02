@@ -1,21 +1,12 @@
 version: "1.0"
-project: "AssociationBusiness"
 
 layers:
   - id: "policy-advisory"
     name: "政策规范参考层"
-    priority: 100
     mode: "ADVISORY"
-    audience: ["business"]
-    require_citation: true
-    enable_tag_lookup: false
     description: "外部监管政策、行业准入及组织合规参考条款"
 
   - id: "business-baseline"
     name: "平台业务基线层"
-    priority: 200
     mode: "BASELINE"
-    audience: ["business", "dev"]
-    require_citation: false
-    enable_tag_lookup: true
     description: "核心业务状态机、业务约束、系统交互风格契约及标准业务标签"

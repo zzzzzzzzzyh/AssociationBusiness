@@ -2,11 +2,14 @@ const $ = (selector, root = document) => root.querySelector(selector);
 const view = $('#view');
 const drawer = $('#drawer');
 const states = { DRAFT: '待审核', ACTIVE: '已发布', DEPRECATED: '已停用' };
+const importMethods = { manual: '手动添加', mcp: 'MCP 提交', document: '文档导入', code: '代码提取', package: '规则包导入' };
+const creationDate = value => value ? new Date(value).toLocaleDateString('zh-CN') : '未知';
 const pages = {
   nodes: ['规则库', '查找、编辑和审核各逻辑层的业务规则。'],
   miner: ['文档提取', '从政策和业务文档生成待审核的规则草稿。'],
   query: ['检索与校验', '试查业务规则，检查索引。'],
-  config: ['工作区设置', '管理逻辑层和模型连接。'],
+  config: ['逻辑层配置', '管理逻辑层、规则等级和审核设置。'],
+  model: ['模型配置', '配置对话模型和向量模型。'],
   exchange: ['导入与导出', '交换结构化规则或整组规则。'],
 };
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({
@@ -21,11 +24,151 @@ const field = (label, control, wide = false) => `<label class="field${wide ? ' w
 const input = (name, value = '', attributes = '') => `<input name="${name}" value="${esc(value)}" ${attributes}>`;
 const area = (name, value = '', rows = 3) => `<textarea name="${name}" rows="${rows}">${esc(value)}</textarea>`;
 const checkbox = (name, label, checked) => `<label class="check"><input type="checkbox" name="${name}" ${checked ? 'checked' : ''}>${label}</label>`;
+const toggle = (name, label, checked, controls) => `<label class="check switch-row">
+  <input type="checkbox" class="switch" role="switch" name="${name}" aria-controls="${controls}" ${checked ? 'checked' : ''}>
+  ${label}
+</label>`;
 const badge = status => `<span class="pill ${esc(status.toLowerCase())}">${esc(states[status])}</span>`;
 const tags = list => `<span class="tags">${list.map(tag => `<span class="pill tag">${esc(tag)}</span>`).join('')}</span>`;
 
-async function api(path, method = 'GET', data) {
-  const options = { method };
+const tagEditor = (suggestionId = '') => `<div class="tag-editor wide" data-tag-editor role="group" aria-label="业务标签">
+  <span class="field">业务标签</span>
+  <div class="tags" data-tag-items aria-label="已添加的业务标签"></div>
+  <div class="tag-input-wrap">
+    <div class="tag-entry">
+      <input data-tag-input aria-label="输入业务标签" placeholder="输入标签，按回车添加"
+        ${suggestionId ? `role="combobox" aria-expanded="false" aria-controls="${suggestionId}" aria-autocomplete="list" autocomplete="off"` : ''}>
+      <button type="button" class="tag-add" data-tag-add aria-label="添加标签" title="添加标签" disabled>+</button>
+    </div>
+    ${suggestionId ? `<div id="${suggestionId}" class="tag-suggestions" role="listbox" aria-label="匹配的业务标签" hidden></div>` : ''}
+  </div>
+</div>`;
+
+const uniqueTags = rules => [...new Set(rules.flatMap(rule => rule.tags))].sort();
+
+function suggestTags(available, term, chosen) {
+  const matching = available.filter(tag => !chosen.includes(tag) && tag.toLowerCase().includes(term));
+  return matching.sort((a, b) => Number(b.toLowerCase().startsWith(term)) - Number(a.toLowerCase().startsWith(term))).slice(0, 8);
+}
+
+function bindTagEditor(form, initial = [], { suggestions, onChange } = {}) {
+  const editor = $('[data-tag-editor]', form);
+  const list = $('[data-tag-items]', editor);
+  const entry = $('[data-tag-input]', editor);
+  const add = $('[data-tag-add]', editor);
+  const popup = $('.tag-suggestions', editor);
+  let selected = [...new Set(initial)];
+  let matches = [];
+  let active = -1;
+  let composing = false;
+  const read = () => [...new Set([...selected, ...separated(entry.value)])];
+  function syncEntry() {
+    add.disabled = !separated(entry.value).length;
+  }
+  function render() {
+    list.innerHTML = selected.map((tag, index) => `<span class="pill tag tag-item">
+      <span>${esc(tag)}</span><button type="button" data-tag-remove="${index}" aria-label="移除标签 ${esc(tag)}">×</button>
+    </span>`).join('');
+  }
+  function hideSuggestions() {
+    if (!popup) return;
+    popup.hidden = true;
+    matches = [];
+    active = -1;
+    entry.setAttribute('aria-expanded', 'false');
+    entry.removeAttribute('aria-activedescendant');
+  }
+  function showSuggestions() {
+    if (!popup) return;
+    hideSuggestions();
+    const term = entry.value.split(/[,，\n]/).at(-1).trim().toLowerCase();
+    if (!term) return;
+    matches = suggestions(term, selected);
+    if (!matches.length) return;
+    popup.innerHTML = matches.map((tag, index) =>
+      `<div id="${popup.id}-option-${index}" role="option" aria-selected="false" data-suggestion="${index}">${esc(tag)}</div>`).join('');
+    popup.hidden = false;
+    entry.setAttribute('aria-expanded', 'true');
+  }
+  function commit(suggestion) {
+    const pending = suggestion === undefined ? separated(entry.value) :
+      [...separated(entry.value.replace(/[^,，\n]*$/, '')), suggestion];
+    const next = [...new Set([...selected, ...pending])];
+    const changed = next.length !== selected.length;
+    selected = next;
+    entry.value = '';
+    syncEntry();
+    hideSuggestions();
+    render();
+    if (changed) onChange?.([...selected]);
+    return [...selected];
+  }
+  add.addEventListener('mousedown', event => event.preventDefault());
+  add.onclick = () => { commit(); entry.focus(); };
+  function updateEntry() {
+    syncEntry();
+    if (/[,，]$/.test(entry.value) && !add.disabled) commit();
+    else showSuggestions();
+  }
+  entry.addEventListener('compositionstart', () => {
+    composing = true;
+    hideSuggestions();
+  });
+  entry.addEventListener('compositionend', () => {
+    composing = false;
+    queueMicrotask(() => {
+      if (!composing && document.activeElement === entry) updateEntry();
+      else syncEntry();
+    });
+  });
+  entry.addEventListener('input', event => {
+    if (!composing && !event.isComposing) updateEntry();
+  });
+  entry.addEventListener('keydown', event => {
+    if (composing || event.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Enter' || event.key === ',' || event.key === '，') {
+      event.preventDefault();
+      commit(event.key === 'Enter' ? matches[active] : undefined);
+    } else if (event.key === 'Escape' && matches.length) {
+      event.preventDefault();
+      hideSuggestions();
+    } else if (matches.length && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
+      event.preventDefault();
+      const direction = event.key === 'ArrowDown' ? 1 : -1;
+      active = active < 0 ? (direction === 1 ? 0 : matches.length - 1) :
+        (active + direction + matches.length) % matches.length;
+      [...popup.children].forEach((option, index) => option.setAttribute('aria-selected', String(index === active)));
+      const option = popup.children[active];
+      entry.setAttribute('aria-activedescendant', option.id);
+      option.scrollIntoView({ block: 'nearest' });
+    }
+  });
+  if (popup) {
+    entry.addEventListener('focus', showSuggestions);
+    entry.addEventListener('blur', hideSuggestions);
+    popup.addEventListener('mousedown', event => {
+      if (event.target.closest('[data-suggestion]')) event.preventDefault();
+    });
+    popup.onclick = event => {
+      const option = event.target.closest('[data-suggestion]');
+      if (option) commit(matches[Number(option.dataset.suggestion)]);
+    };
+  }
+  list.onclick = event => {
+    const button = event.target.closest('[data-tag-remove]');
+    if (!button) return;
+    selected.splice(Number(button.dataset.tagRemove), 1);
+    render();
+    onChange?.([...selected]);
+    showSuggestions();
+    entry.focus();
+  };
+  render();
+  return { read, commit, clear() { selected = []; entry.value = ''; syncEntry(); hideSuggestions(); render(); } };
+}
+
+async function api(path, method = 'GET', data, signal) {
+  const options = { method, signal };
   if (data instanceof FormData || data instanceof Blob) options.body = data;
   else if (data !== undefined) {
     options.headers = { 'Content-Type': 'application/json' };
@@ -67,14 +210,20 @@ async function run(control, target, task, busyLabel = '处理中…') {
   }
 }
 
-const ruleFilters = { q: '', layer: '', tag: '', status: '' };
+const ruleFilters = { q: '', layer: '', tags: [], status: '' };
 const rulePath = id => '/nodes/' + encodeURIComponent(id);
 
 async function rules(page, actions) {
   const [config, initial] = await Promise.all([api('/config/layers'), api('/nodes')]);
   if (!page.isConnected) return;
-  $('#workspace').textContent = config.project;
   let nodes = initial;
+  let pageNumber = 1;
+  let pageSize = 20;
+  let pageCount = 1;
+  let visible = [];
+  let batchRunning = false;
+  const selected = new Set();
+  const batchLabels = { publish: '发布', deprecate: '停用', delete: '删除' };
   const { layers } = config;
   const names = new Map(layers.map(layer => [layer.id, layer.name]));
   actions.innerHTML = '<a class="button" href="#miner">↑ 导入文档</a><button class="primary" id="new-rule">＋ 新建规则</button>';
@@ -83,28 +232,76 @@ async function rules(page, actions) {
       <div class="filters">
         ${field('搜索规则', input('q', ruleFilters.q, 'type="search" placeholder="标题、编号或正文"'))}
         ${field('逻辑层', `<select name="layer">${option('', '全部逻辑层')}${layerOptions(layers)}</select>`)}
-        ${field('业务标签', '<select name="tag"></select>')}
+        ${tagEditor('rule-tag-suggestions')}
       </div>
-      <div class="rule-header" aria-hidden="true"><span>规则</span><span>逻辑层</span><span>状态</span><span>标签</span></div>
+      <div class="list-toolbar">
+        <label class="check"><input type="checkbox" data-select-page>全选本页</label>
+        <span class="muted" data-selected-count aria-live="polite"></span>
+        <div class="actions" data-batch-actions hidden>
+          <button type="button" data-batch="publish">批量发布</button>
+          <button type="button" data-batch="deprecate">批量停用</button>
+          <button type="button" class="danger" data-batch="delete">批量删除</button>
+          <button type="button" class="quiet" data-deselect>取消选择</button>
+        </div>
+      </div>
+      <div class="rule-header" aria-hidden="true"><div class="rule-columns"><span>规则</span><span>逻辑层</span><span>状态</span><span>标签</span></div></div>
       <div class="rule-list"></div>
-      <p class="list-footer muted" aria-live="polite"></p>
+      <div class="list-footer">
+        <span class="muted" data-page-summary aria-live="polite"></span>
+        <div class="actions">
+          ${field('每页条数', '<select name="pageSize"><option value="10">10 条</option><option value="20" selected>20 条</option><option value="50">50 条</option><option value="100">100 条</option></select>')}
+          <button type="button" data-page-step="-1">上一页</button>
+          <button type="button" data-page-step="1">下一页</button>
+        </div>
+      </div>
     </section>`;
   const stats = $('.stats', page);
   const list = $('.rule-list', page);
-  const tagSelect = $('[name=tag]', page);
   const layerSelect = $('[name=layer]', page);
+  const selectPage = $('[data-select-page]', page);
+  const batchActions = $('[data-batch-actions]', page);
   layerSelect.value = ruleFilters.layer;
   ruleFilters.layer = layerSelect.value;
 
-  function updateTags() {
-    const all = [...new Set(nodes.flatMap(node => node.tags))].sort();
-    tagSelect.innerHTML = option('', '全部标签') + all.map(tag => option(tag, tag)).join('');
-    tagSelect.value = ruleFilters.tag;
-    ruleFilters.tag = tagSelect.value;
+  let availableTags = uniqueTags(nodes);
+  const tagFilter = bindTagEditor(page, ruleFilters.tags, {
+    suggestions: (term, chosen) => suggestTags(availableTags, term, chosen),
+    onChange: tags => {
+      ruleFilters.tags = tags;
+      resetSelection();
+      refresh();
+    },
+  });
+
+  function batchIds(action) {
+    return nodes.filter(node => selected.has(node.id) && (
+      action === 'delete' || (action === 'publish' && node.status !== 'ACTIVE') ||
+      (action === 'deprecate' && node.status === 'ACTIVE')
+    )).map(node => node.id);
+  }
+
+  function updateSelection() {
+    const count = visible.filter(node => selected.has(node.id)).length;
+    selectPage.checked = count > 0 && count === visible.length;
+    selectPage.indeterminate = count > 0 && count < visible.length;
+    selectPage.disabled = batchRunning || !visible.length;
+    $('[data-selected-count]', page).textContent = selected.size ? `已选 ${selected.size} 条` : '';
+    batchActions.hidden = !selected.size;
+    $('[data-deselect]', batchActions).disabled = batchRunning;
+    for (const button of batchActions.querySelectorAll('[data-batch]')) {
+      const action = button.dataset.batch;
+      const size = batchIds(action).length;
+      button.disabled = batchRunning || !size;
+      button.textContent = `批量${batchLabels[action]}${size ? '（' + size + '）' : ''}`;
+    }
+    for (const checkbox of list.querySelectorAll('[data-select-rule]')) {
+      checkbox.checked = selected.has(checkbox.dataset.selectRule);
+      checkbox.disabled = batchRunning;
+    }
   }
 
   function refresh() {
-    const { q, layer, tag, status } = ruleFilters;
+    const { q, layer, tags: requiredTags, status } = ruleFilters;
     const keyword = q.trim().toLowerCase();
     stats.innerHTML = [['', '全部规则'], ...Object.entries(states)].map(([key, label]) => {
       const count = nodes.filter(node => !key || node.status === key).length;
@@ -113,61 +310,143 @@ async function rules(page, actions) {
     const filtered = nodes.filter(node => {
       const searchable = [node.id, node.title, node.body, ...node.tags].join(' ').toLowerCase();
       return (!status || node.status === status) && (!layer || node.layer === layer) &&
-        (!tag || node.tags.includes(tag)) && searchable.includes(keyword);
+        requiredTags.every(tag => node.tags.includes(tag)) && searchable.includes(keyword);
     });
-    list.innerHTML = filtered.map(node => `<button class="rule-row" data-rule="${esc(node.id)}">
-      <span class="rule-name"><strong>${esc(node.title)}</strong><small>${esc(node.id)}</small></span>
-      <span class="rule-layer">${esc(names.get(node.layer) ?? node.layer)}</span>
-      ${badge(node.status)}${tags(node.tags)}
-    </button>`).join('') || `<div class="empty"><p>${nodes.length ? '当前筛选条件下没有规则。' : '规则库还没有内容。'}</p>
+    pageCount = Math.max(1, Math.ceil(filtered.length / pageSize));
+    pageNumber = Math.min(pageNumber, pageCount);
+    const start = (pageNumber - 1) * pageSize;
+    visible = filtered.slice(start, start + pageSize);
+    list.innerHTML = visible.map(node => `<div class="rule-row">
+      <input type="checkbox" data-select-rule="${esc(node.id)}" aria-label="选择规则 ${esc(node.title)}">
+      <button type="button" class="rule-columns rule-open" data-rule="${esc(node.id)}">
+        <span class="rule-name"><strong>${esc(node.title)}</strong><small>${esc(node.id)}</small></span>
+        <span class="rule-layer">${esc(names.get(node.layer) ?? node.layer)}</span>
+        ${badge(node.status)}${tags(node.tags)}
+      </button>
+    </div>`).join('') || `<div class="empty"><p>${nodes.length ? '当前筛选条件下没有规则。' : '规则库还没有内容。'}</p>
       ${nodes.length ? '<button class="quiet" data-clear>清除筛选</button>' : ''}</div>`;
-    $('.list-footer', page).textContent = `显示 ${filtered.length} 条 · 共 ${nodes.length} 条`;
+    $('[data-page-summary]', page).textContent = filtered.length
+      ? `第 ${pageNumber}/${pageCount} 页 · 第 ${start + 1}–${start + visible.length} 条 · 共 ${filtered.length} 条`
+      : '共 0 条';
+    $('[data-page-step="-1"]', page).disabled = pageNumber === 1;
+    $('[data-page-step="1"]', page).disabled = pageNumber === pageCount;
+    updateSelection();
   }
 
   async function reload() {
     nodes = await api('/nodes');
-    updateTags();
+    const ids = new Set(nodes.map(node => node.id));
+    for (const id of selected) if (!ids.has(id)) selected.delete(id);
+    availableTags = uniqueTags(nodes);
     refresh();
+  }
+
+  function resetSelection() {
+    pageNumber = 1;
+    selected.clear();
+  }
+
+  async function runBatch(action) {
+    const ids = batchIds(action);
+    if (batchRunning || !ids.length) return;
+    const label = batchLabels[action];
+    const note = action === 'delete' ? '规则及待审修订都将被删除。' : '';
+    if (!confirm(`确认${label} ${ids.length} 条规则？${note}`)) return;
+    const target = $('#notice');
+    batchRunning = true;
+    updateSelection();
+    feedback(target, `正在批量${label}…`);
+    try {
+      const result = await api('/rules/batch', 'POST', { ids, action });
+      if (!page.isConnected) return;
+      for (const id of ids) selected.delete(id);
+      const message = result.ids.length ? `已${label} ${result.ids.length} 条规则。` : `没有需要${label}的规则。`;
+      try {
+        await reload();
+        if (page.isConnected) feedback(target, message);
+      } catch {
+        if (page.isConnected) feedback(target, message + '列表刷新失败，请重新打开当前页面。', true);
+      }
+    } catch (error) {
+      if (page.isConnected) feedback(target, `批量${label}失败。 ${error.message}`, true);
+    } finally {
+      batchRunning = false;
+      if (page.isConnected) updateSelection();
+    }
   }
 
   page.addEventListener('input', event => {
     const { name, value } = event.target;
-    if (!['q', 'layer', 'tag'].includes(name)) return;
+    if (!['q', 'layer'].includes(name)) return;
     ruleFilters[name] = value;
+    resetSelection();
     refresh();
+  });
+  page.addEventListener('change', event => {
+    const control = event.target;
+    if (control.name === 'pageSize') {
+      pageSize = Number(control.value);
+      pageNumber = 1;
+      refresh();
+    } else if (control === selectPage) {
+      for (const node of visible) {
+        if (control.checked) selected.add(node.id);
+        else selected.delete(node.id);
+      }
+      updateSelection();
+    } else if (control.hasAttribute('data-select-rule')) {
+      if (control.checked) selected.add(control.dataset.selectRule);
+      else selected.delete(control.dataset.selectRule);
+      updateSelection();
+    }
   });
   page.onclick = event => {
     const status = event.target.closest('[data-status]');
     const rule = event.target.closest('[data-rule]');
     if (status) {
+      if (ruleFilters.status !== status.dataset.status) resetSelection();
       ruleFilters.status = status.dataset.status;
       refresh();
       [...stats.children].find(button => button.dataset.status === ruleFilters.status)?.focus();
     }
     if (rule) editRule(layers, nodes, nodes.find(node => node.id === rule.dataset.rule), reload);
+    const step = event.target.closest('[data-page-step]');
+    if (step && !step.disabled) {
+      pageNumber += Number(step.dataset.pageStep);
+      refresh();
+    }
+    const batch = event.target.closest('[data-batch]');
+    if (batch && !batch.disabled) void runBatch(batch.dataset.batch);
+    if (event.target.closest('[data-deselect]')) {
+      selected.clear();
+      updateSelection();
+    }
     if (event.target.closest('[data-clear]')) {
-      Object.assign(ruleFilters, { q: '', layer: '', tag: '', status: '' });
-      tagSelect.value = layerSelect.value = $('[name=q]', page).value = '';
+      Object.assign(ruleFilters, { q: '', layer: '', tags: [], status: '' });
+      tagFilter.clear();
+      layerSelect.value = $('[name=q]', page).value = '';
+      resetSelection();
       refresh();
       $('[name=q]', page).focus();
     }
   };
   $('#new-rule', actions).onclick = () => editRule(layers, nodes, null, async () => {
-    Object.assign(ruleFilters, { q: '', layer: '', tag: '', status: 'DRAFT' });
+    Object.assign(ruleFilters, { q: '', layer: '', tags: [], status: 'DRAFT' });
+    tagFilter.clear();
     layerSelect.value = $('[name=q]', page).value = '';
+    resetSelection();
     await reload();
   });
-  updateTags();
   refresh();
 }
 
 function editRule(layers, rules, node, onSaved) {
   const draft = node ?? {
-    id: '', title: '', status: 'DRAFT', level: 'INVARIANT', tags: [], body: '',
-    citation: {}, relations: { depends_on: [], conflicts_with: [] },
+    id: '', title: '', status: 'DRAFT', tags: [], body: '',
+    provenance: {}, relations: { depends_on: [], conflicts_with: [] },
     layer: layers.find(layer => layer.mode === 'BASELINE')?.id ?? layers[0].id,
   };
-  const { citation } = draft;
+  const { provenance } = draft;
   const relations = {
     depends_on: [...new Set(draft.relations.depends_on)],
     conflicts_with: [...new Set(draft.relations.conflicts_with)],
@@ -184,16 +463,14 @@ function editRule(layers, rules, node, onSaved) {
         ${field('规则标题', input('title', draft.title, 'required'), true)}
         ${field('规则编号', input('id', draft.id, node ? 'readonly' : 'required pattern="[A-Za-z0-9_\\-]+" placeholder="例如 RULE-001"'))}
         ${field('逻辑层', `<select name="layer">${layerOptions(layers)}</select>`)}
-        ${field('业务标签', input('tags', draft.tags.join(', '), 'placeholder="用逗号分隔"'), true)}
+        ${tagEditor('draft-tag-suggestions')}
         ${field('规则正文（Markdown）', area('body', draft.body, 7), true)}
         <p class="help wide">在正文中写清适用场景和业务约束。</p>
-        ${field('规则级别', input('level', draft.level, 'required'))}
       </div>
-      <details data-citations><summary>引用依据</summary><div class="fields">
-        ${field('来源', input('source', citation.source))}
-        ${field('条款', input('clause', citation.clause))}
-        ${field('生效日期', input('effective_date', citation.effective_date, 'placeholder="YYYY-MM-DD"'))}
-        ${field('原文摘录', area('quote', citation.quote), true)}
+      <details><summary>规则来源</summary><div class="fields">
+        ${field('来源', input('source', provenance.source, 'placeholder="例如：活动报名说明"'), true)}
+        ${field('创建日期', `<output>${node ? esc(creationDate(provenance.created_at)) : '保存后生成'}</output>`)}
+        ${field('导入方式', `<output>${node ? esc(importMethods[provenance.method] ?? '未知') : '手动添加'}</output>`)}
       </div></details>
       <div class="rule-relations stack">${relationTypes.map(([type, label]) => `<details id="${type}">
         <summary>${label} <span class="pill tag" data-count></span></summary>
@@ -211,9 +488,13 @@ function editRule(layers, rules, node, onSaved) {
     </footer>
   </form>`;
   const form = $('form', drawer);
+  const availableTags = uniqueTags(rules);
+  const ruleTags = bindTagEditor(form, draft.tags, {
+    suggestions: (term, chosen) => suggestTags(availableTags, term, chosen),
+  });
   form.elements.layer.value = draft.layer;
   const local = $('[data-feedback]', form);
-  const edits = () => pretty({ fields: values(form), relations });
+  const edits = () => pretty({ fields: values(form), tags: ruleTags.read(), relations });
   const original = edits();
   for (const [type, label] of relationTypes) {
     const section = $('#' + type, form);
@@ -251,15 +532,6 @@ function editRule(layers, rules, node, onSaved) {
   function dismiss() {
     if (edits() === original || confirm('放弃本次尚未保存的修改？')) drawer.close();
   }
-  function updateCitation() {
-    const required = layers.find(layer => layer.id === form.elements.layer.value)?.require_citation;
-    form.elements.source.required = form.elements.clause.required = Boolean(required);
-    const section = $('[data-citations]', form);
-    $('summary', section).textContent = required ? '引用依据（来源和条款必填）' : '引用依据';
-    if (required) section.open = true;
-  }
-  updateCitation();
-  form.elements.layer.onchange = updateCitation;
   form.addEventListener('invalid', event => {
     if (event.target.closest('details')) event.target.closest('details').open = true;
   }, true);
@@ -281,13 +553,14 @@ function editRule(layers, rules, node, onSaved) {
   form.onsubmit = event => {
     event.preventDefault();
     const button = event.submitter;
+    const selectedTags = ruleTags.commit();
     run(button, local, async () => {
       const data = values(form);
-      if (!data.title.trim() || !data.level.trim()) throw Error('规则标题和规则级别不能为空。');
+      if (!data.title.trim()) throw Error('规则标题不能为空。');
       const payload = {
-        id: data.id, title: data.title, layer: data.layer, level: data.level, status: 'DRAFT',
-        tags: separated(data.tags), body: data.body,
-        citation: { source: data.source, clause: data.clause, effective_date: data.effective_date || undefined, quote: data.quote || undefined },
+        id: data.id, title: data.title, layer: data.layer, status: 'DRAFT',
+        tags: selectedTags, body: data.body,
+        provenance: { source: data.source },
         relations,
       };
       const result = await api(node ? rulePath(node.id) : '/nodes', node ? 'PUT' : 'POST', payload);
@@ -331,50 +604,37 @@ async function miner(page) {
         <p class="help">支持 Markdown、TXT、PDF、DOCX。单次请求上限 20 MB。</p></div>
       <div class="fields">
         ${field('目标逻辑层', `<select name="layer">${layerOptions(layers)}</select>`)}
-        ${field('业务标签', input('tags', '', 'placeholder="用逗号分隔"'))}
         ${field('来源名称', input('sourceName', '', 'placeholder="默认使用文件名"'))}
-        ${field('生效日期', input('effectiveDate', '', 'type="date"'))}
+        ${tagEditor()}
+        <p class="help wide">选填。这里填写的标签会添加到本次导入的每张规则卡，并与模型生成的标签合并去重。</p>
       </div>
-      <div class="actions"><button class="primary" type="submit">提取规则草稿</button></div>
+      <div class="actions"><button class="primary" type="submit">提交提取任务</button></div>
     </form>
-    <section class="panel stack"><h2>提取结果</h2><div class="result-list" aria-live="polite"><p class="help">上传文档后，可在这里逐条打开草稿审核。</p></div></section>
+    <section class="panel stack" aria-labelledby="document-jobs-title">
+      <h2 id="document-jobs-title">文档提取任务列表</h2>
+      <p class="muted" data-document-submitted role="status" hidden></p>
+      <div class="document-jobs" data-document-jobs aria-live="polite"><p class="help">正在加载任务…</p></div>
+      <div class="result-list" data-job-results hidden></div>
+    </section>
   </div>`;
   const form = $('form', page);
-  const results = $('.result-list', page);
-  let generated = [];
-  function renderResults() {
-    const remaining = generated.filter(node => node.status === 'DRAFT').length;
-    results.innerHTML = `<p class="muted">${generated.length ? `共 ${generated.length} 条 · ${remaining} 条待审核` : '没有提取到可生成的规则。'}</p>` +
-      generated.map(node => `<button data-review="${esc(node.id)}"><span>${esc(node.title)}</span>${badge(node.status)}</button>`).join('');
-  }
-  results.onclick = event => {
-    const button = event.target.closest('[data-review]');
-    if (!button) return;
-    run(button, $('#notice'), async () => {
-      const id = button.dataset.review;
-      const allRules = await api('/nodes');
-      const rule = allRules.find(item => item.id === id);
-      if (!rule) throw Error('规则不存在');
-      if (!page.isConnected || drawer.open) return;
-      editRule(layers, allRules, rule, async () => {
-        const all = await api('/nodes');
-        generated = generated.map(node => all.find(item => item.id === node.id)).filter(Boolean);
-        renderResults();
-      });
-    }, '加载草稿…');
-  };
+  const documentTags = bindTagEditor(form);
+  bindDocumentJobs(page);
   form.onsubmit = event => {
     event.preventDefault();
+    const selectedTags = documentTags.commit();
     run(event.submitter, $('#notice'), async () => {
       const data = new FormData(form);
       if (data.get('file').size >= 20 * 1024 * 1024) throw Error('文件过大，请选择小于 20 MB 的文档。');
-      data.set('tags', JSON.stringify(separated(data.get('tags'))));
-      for (const key of ['sourceName', 'effectiveDate']) if (!data.get(key)) data.delete(key);
-      const result = await api('/miner/upload', 'POST', data);
-      generated = result.nodes;
-      renderResults();
-      if (page.isConnected) feedback($('#notice'), '文档提取已完成');
-    }, '正在提取…');
+      data.set('tags', JSON.stringify(selectedTags));
+      if (!String(data.get('sourceName')).trim()) data.delete('sourceName');
+      const { job } = await api('/miner/upload', 'POST', data);
+      if (!page.isConnected) return;
+      const submitted = $('[data-document-submitted]', page);
+      submitted.textContent = `${job.filename} 已加入队列。`;
+      submitted.hidden = false;
+      form.elements.file.value = '';
+    }, '正在上传…');
   };
 }
 
@@ -395,7 +655,7 @@ async function query(page) {
           ${field('检索方式', '<select name="mode"><option value="queryNodesWithContext">综合检索</option><option value="lookupByTags">按标签精确查找</option></select>')}
           ${field('检索词', input('query', '', 'placeholder="输入业务术语或场景"'), true)}
           ${field('代码路径', input('codePaths', '', 'placeholder="用逗号分隔"'), true)}
-          ${field('业务标签', input('tags', '', 'placeholder="用逗号分隔"'), true)}
+          ${tagEditor()}
           ${field('逻辑层', `<select name="layer">${option('', '全部逻辑层')}${layerOptions(config.layers)}</select>`)}
           ${field('排序候选数量', input('limit', '30', 'type="number" min="0" max="1000"'))}
           ${checkbox('includeDrafts', '包含草稿', false)}
@@ -412,6 +672,7 @@ async function query(page) {
     </section>
   </div>`;
   const form = $('form', page);
+  const queryTags = bindTagEditor(form);
   const output = $('#query-results', page);
   function setMode() {
     const exact = form.elements.mode.value === 'lookupByTags';
@@ -425,9 +686,10 @@ async function query(page) {
   setMode();
   form.onsubmit = event => {
     event.preventDefault();
+    const selectedTags = queryTags.commit();
     run(event.submitter, $('#notice'), async () => {
       const data = values(form);
-      const request = { mode: data.mode, tags: separated(data.tags) };
+      const request = { mode: data.mode, tags: selectedTags };
       if (data.mode === 'lookupByTags') request.includeGlobal = form.elements.includeGlobal.checked;
       else Object.assign(request, { query: data.query, code_paths: separated(data.codePaths), layers: data.layer ? [data.layer] : undefined,
         limit: data.limit === '' ? undefined : Number(data.limit), includeDrafts: form.elements.includeDrafts.checked });
@@ -435,10 +697,10 @@ async function query(page) {
       const nodes = Array.isArray(result) ? result : result.nodes;
       output.hidden = false;
       output.innerHTML = `<h2>检索结果 · ${nodes.length} 条</h2>` +
-        (result.conflicts ?? []).map(item => `<div class="feedback error">${esc(item.nodes.map(node => node.title).join(' / '))}<p>${esc(item.layers.map(layer => layer.name + '（优先级 ' + layer.priority + '）').join(' · '))}</p></div>`).join('') +
+        (result.conflicts ?? []).map(item => `<div class="feedback error">${esc(item.nodes.map(node => node.title).join(' / '))}<p>${esc(item.layers.map(layer => layer.name + '（' + layer.mode + '）').join(' · '))}</p></div>`).join('') +
         nodes.map(node => `<details class="rule-result"><summary>${esc(node.title)} · ${esc(node.id)}</summary>${tags(node.tags)}
           <pre>${esc(node.body)}</pre>
-          ${node.citation.source ? `<p class="muted">${esc(node.citation.source)} · ${esc(node.citation.clause)}</p>` : ''}
+          ${node.provenance.source ? `<p class="muted">来源：${esc(node.provenance.source)}</p>` : ''}
           <div class="actions"><button data-edit="${esc(node.id)}">编辑规则</button></div></details>`).join('') +
         (!nodes.length ? '<p class="help">没有匹配的规则，请检查标签或适用场景。</p>' : '');
     }, '正在检索…');
@@ -474,51 +736,25 @@ function layerEditor(layer = {}) {
   return `<fieldset class="layer-card stack">
     <legend>${esc(layer.name || '新逻辑层')}</legend>
     <div class="fields">
-      ${field('层 ID', input('id', layer.id, 'required pattern="[A-Za-z0-9_\\-]+"'))}
       ${field('名称', input('name', layer.name, 'required'))}
-      ${field('干预模式', `<select name="mode">${['ADVISORY', 'GUIDANCE', 'BASELINE'].map(mode => option(mode, mode)).join('')}</select>`)}
-      ${field('优先级', input('priority', layer.priority ?? 100, 'type="number" step="any" required'))}
+      ${field('规则等级', `<select name="mode">${['ADVISORY', 'GUIDANCE', 'BASELINE'].map(mode => option(mode, mode)).join('')}</select>`)}
       ${field('说明', input('description', layer.description), true)}
-      ${checkbox('business', '面向业务侧', !layer.audience || layer.audience.includes('business'))}
-      ${checkbox('dev', '面向研发侧', layer.audience?.includes('dev'))}
       ${checkbox('require_review', '规则发布前需要审核', layer.require_review !== false)}
-      ${checkbox('require_citation', '要求填写引用', layer.require_citation)}
-      ${checkbox('enable_tag_lookup', '允许标签精确查找', layer.enable_tag_lookup)}
     </div>
     <div><button type="button" class="quiet danger" data-remove-layer>移除逻辑层</button></div>
   </fieldset>`;
 }
 
-async function settings(page) {
-  const [config, model, nodes] = await Promise.all([
-    api('/config/layers'), api('/config/model'), api('/nodes'),
+async function layerSettings(page) {
+  const [config, nodes] = await Promise.all([
+    api('/config/layers'), api('/nodes'),
   ]);
   if (!page.isConnected) return;
-  page.innerHTML = `<div class="two-columns">
-    <form class="panel stack" id="layer-form">
-      <h2>逻辑层</h2>
-      ${field('工作区名称', input('project', config.project, 'required'))}
-      ${checkbox('allow_draft_write', '允许 Agent 提交待审草稿', config.allow_draft_write)}
+  page.innerHTML = `<form class="panel stack" id="layer-form">
       <div id="layer-list" class="stack"></div>
       <div class="actions"><button type="submit" class="primary">保存逻辑层</button><button type="button" id="add-layer">＋ 添加逻辑层</button></div>
       <div class="feedback" role="status" hidden></div>
-    </form>
-    <div class="stack">
-      <form class="panel stack" id="model-form">
-        <h2>模型连接</h2>
-        ${checkbox('enabled', '启用 OpenAI 兼容模型', model.enabled)}
-        ${field('服务地址', input('baseUrl', model.baseUrl, 'type="url" placeholder="https://example.com/v1"'))}
-        ${field('API Key', input('apiKey', '', 'type="password" autocomplete="new-password" placeholder="' + (model.apiKey ? '已配置，留空保留' : '输入 API Key') + '"'))}
-        ${checkbox('clearKey', '清除已保存的 API Key', false)}
-        <div class="fields">
-          ${field('对话模型', input('chatModel', model.chatModel))}
-          ${field('向量模型', input('embeddingModel', model.embeddingModel))}
-        </div>
-        <div class="actions"><button type="submit" class="primary">保存模型配置</button></div>
-        <div class="feedback" role="status" hidden></div>
-      </form>
-    </div>
-  </div>`;
+    </form>`;
   const layerForm = $('#layer-form', page);
   const layerList = $('#layer-list', page);
   const layerFeedback = $('.feedback', layerForm);
@@ -526,10 +762,10 @@ async function settings(page) {
   function addLayer(layer) {
     layerList.insertAdjacentHTML('beforeend', layerEditor(layer));
     const item = layerList.lastElementChild;
+    if (layer?.id) item.dataset.layerId = layer.id;
     $('[name=mode]', item).value = layer?.mode ?? 'BASELINE';
-    if (used.has(layer?.id)) $('[name=id]', item).readOnly = true;
     $('[data-remove-layer]', item).onclick = () => {
-      if (used.has(layer?.id)) return feedback(layerFeedback, '此逻辑层下还有规则，请先移动或删除相关规则。', true);
+      if (used.has(item.dataset.layerId)) return feedback(layerFeedback, '此逻辑层下还有规则，请先移动或删除相关规则。', true);
       if (layerList.children.length === 1) return feedback(layerFeedback, '至少保留一个逻辑层。', true);
       item.remove();
       feedback(layerFeedback);
@@ -537,39 +773,197 @@ async function settings(page) {
     return item;
   }
   config.layers.forEach(addLayer);
-  $('#add-layer', page).onclick = () => $('[name=id]', addLayer()).focus();
+  $('#add-layer', page).onclick = () => $('[name=name]', addLayer()).focus();
   layerForm.onsubmit = event => {
     event.preventDefault();
     run(event.submitter, layerFeedback, async () => {
-      const layers = [...layerList.children].map(item => {
+      const items = [...layerList.children];
+      const layers = items.map(item => {
         const get = name => $(`[name=${name}]`, item);
         return {
-          id: get('id').value, name: get('name').value, mode: get('mode').value,
-          priority: Number(get('priority').value), description: get('description').value,
-          audience: ['business', 'dev'].filter(name => get(name).checked),
-          require_review: get('require_review').checked, require_citation: get('require_citation').checked, enable_tag_lookup: get('enable_tag_lookup').checked,
+          id: item.dataset.layerId, name: get('name').value, mode: get('mode').value,
+          description: get('description').value,
+          require_review: get('require_review').checked,
         };
       });
-      const result = await api('/config/layers', 'PUT', { ...config, project: layerForm.elements.project.value, allow_draft_write: layerForm.elements.allow_draft_write.checked, layers });
-      if (page.isConnected) $('#workspace').textContent = result.project;
-      [...layerList.children].forEach((item, i) => { $('legend', item).textContent = result.layers[i].name; });
+      const result = await api('/config/layers', 'PUT', { ...config, layers });
+      items.forEach((item, i) => {
+        const { id, name } = result.layers[i];
+        item.dataset.layerId = id;
+        $('legend', item).textContent = name;
+      });
       feedback(layerFeedback, '逻辑层已保存');
     });
   };
+}
 
+async function modelSettings(page) {
+  const model = await api('/config/model');
+  if (!page.isConnected) return;
+  page.classList.add('stack');
+  const mcpUrl = new URL('/mcp', location.origin).href;
+  const kinds = [['chat', '对话模型'], ['embedding', '向量模型']];
+  const modelHelp = {
+    chat: '用于文档和代码提取，帮助筛选业务条款、提炼规则并建议标签。',
+    embedding: '用于语义检索，将已发布规则和搜索语句转换成向量，匹配含义相近的内容。',
+  };
+  const checkedField = (label, name, value, attributes = '') => `<div>
+    ${field(label, input(name, value, `${attributes} aria-describedby="check-${name}"`))}
+    <div class="model-check" id="check-${name}" role="status" hidden></div>
+  </div>`;
+  const modelSection = ([kind, label]) => `<div class="stack">
+    <div class="model-toggle-row">
+      ${toggle(kind + 'Enabled', label, model[kind + 'Enabled'] ?? Boolean(model[kind + 'Model']), `${kind}-model-options`)}
+      <span class="model-help-icon" role="img" tabindex="0" aria-label="${label}用途" aria-describedby="${kind}-model-help">i</span>
+      <span class="model-help-text" id="${kind}-model-help" role="tooltip">${modelHelp[kind]}</span>
+    </div>
+    <div class="stack" id="${kind}-model-options">
+      ${checkedField('服务地址', kind + 'BaseUrl', model[kind + 'BaseUrl'], 'type="url" placeholder="https://example.com/v1"')}
+      ${checkedField('API Key', kind + 'ApiKey', '', 'type="password" autocomplete="new-password" placeholder="' + (model[kind + 'ApiKey'] ? '已配置，留空保留' : '输入 API Key') + '"')}
+      ${checkedField(label + '名称', kind + 'Model', model[kind + 'Model'])}
+    </div>
+  </div>`;
+  page.innerHTML = `<form class="panel stack" id="model-form">
+    ${toggle('enabled', '启用大模型能力', model.enabled, 'model-options')}
+    <div class="stack" id="model-options">
+      <div class="fields">${kinds.map(modelSection).join('')}</div>
+      <div class="actions"><button type="submit" class="primary">保存模型配置</button></div>
+    </div>
+    <div class="feedback" role="status" hidden></div>
+  </form>
+  <section class="panel stack mcp-setup" aria-labelledby="mcp-setup-title">
+    <h2 id="mcp-setup-title">MCP 接入规范</h2>
+    <h3>参考 MCP 配置</h3>
+    <pre><code>{
+  "mcpServers": {
+    "logic-index": {
+      "type": "http",
+      "url": "${esc(mcpUrl)}"
+    }
+  }
+}</code></pre>
+    <h3>发给 Agent 的提示词</h3>
+    <pre>请把 ${esc(mcpUrl)} 添加到当前客户端的 Streamable HTTP MCP 配置，命名为 logic-index，保留已有服务。连接后调用 list_layers 确认结果。</pre>
+  </section>`;
   const modelForm = $('#model-form', page);
+  const target = $('.feedback', modelForm);
+  const { enabled } = modelForm.elements;
+  function showCheck(control, result) {
+    const status = $(`#check-${control.name}`, modelForm);
+    status.hidden = !result;
+    status.dataset.state = result?.status ?? '';
+    if (result?.status === 'error') control.setAttribute('aria-invalid', 'true');
+    else control.removeAttribute('aria-invalid');
+    status.replaceChildren();
+    if (!result) return;
+    if (result.status === 'error') {
+      const icon = document.createElement('span');
+      icon.className = 'model-check-icon';
+      icon.setAttribute('aria-hidden', 'true');
+      icon.textContent = '!';
+      status.append(icon);
+    }
+    status.append(result.message);
+  }
+  const sections = kinds.map(([kind]) => {
+    const controls = modelForm.elements;
+    const active = controls[kind + 'Enabled'];
+    const baseUrl = controls[kind + 'BaseUrl'];
+    const apiKey = controls[kind + 'ApiKey'];
+    const name = controls[kind + 'Model'];
+    const fields = [baseUrl, apiKey, name];
+    let hasSavedKey = Boolean(model[apiKey.name]);
+    let timer;
+    let pending;
+    function clearChecks() {
+      clearTimeout(timer);
+      pending?.abort();
+      fields.forEach(control => showCheck(control));
+    }
+    function scheduleCheck() {
+      clearChecks();
+      if (!enabled.checked || !active.checked || !baseUrl.value.trim()) return;
+      const settings = {
+        kind, baseUrl: baseUrl.value.trim(), apiKey: apiKey.value.trim() || undefined,
+        [name.name]: name.value.trim(),
+      };
+      if (!settings.apiKey && !hasSavedKey && !settings[name.name]) return;
+      timer = setTimeout(async () => {
+        if (!page.isConnected) return;
+        const request = new AbortController();
+        pending = request;
+        showCheck(baseUrl, { status: 'unverified', message: '正在校验模型配置…' });
+        try {
+          const result = await api('/config/model/check', 'POST', settings, request.signal);
+          if (request.signal.aborted || !page.isConnected) return;
+          showCheck(baseUrl, result.baseUrl);
+          showCheck(apiKey, result.apiKey);
+          showCheck(name, result[name.name]);
+        } catch {
+          if (request.signal.aborted || !page.isConnected) return;
+          showCheck(baseUrl, { status: 'error', message: '无法完成校验，请检查地址或重新填写后再试。' });
+        }
+      }, 350);
+    }
+    function updateOptions() {
+      $(`#${kind}-model-options`, modelForm).hidden = !active.checked;
+      fields.forEach(control => { control.disabled = !enabled.checked || !active.checked; });
+    }
+    active.addEventListener('change', () => { updateOptions(); scheduleCheck(); });
+    for (const control of fields) {
+      control.addEventListener('input', clearChecks);
+      control.addEventListener('change', scheduleCheck);
+    }
+    function appendSettings(data) {
+      data[active.name] = active.checked;
+      if (!active.checked) return;
+      data[baseUrl.name] = baseUrl.value.trim();
+      data[name.name] = name.value.trim();
+      if (apiKey.value.trim()) data[apiKey.name] = apiKey.value.trim();
+    }
+    function receiveSettings(result) {
+      hasSavedKey = Boolean(result[apiKey.name]);
+      if (apiKey.value.trim()) apiKey.value = '';
+      apiKey.placeholder = hasSavedKey ? '已配置，留空保留' : '输入 API Key';
+    }
+    return { updateOptions, scheduleCheck, appendSettings, receiveSettings };
+  });
+  function updateModelOptions() {
+    $('#model-options', modelForm).hidden = !enabled.checked;
+    sections.forEach(section => section.updateOptions());
+  }
+  enabled.addEventListener('change', async () => {
+    updateModelOptions();
+    sections.forEach(section => section.scheduleCheck());
+    feedback(target);
+    if (enabled.checked) return;
+    enabled.disabled = true;
+    try {
+      await api('/config/model', 'PUT', { enabled: false });
+      feedback(target, '大模型能力已关闭');
+    } catch (error) {
+      enabled.checked = true;
+      updateModelOptions();
+      feedback(target, error.message, true);
+    } finally {
+      enabled.disabled = false;
+    }
+  });
+  updateModelOptions();
   modelForm.onsubmit = event => {
     event.preventDefault();
-    const target = $('.feedback', modelForm);
+    if (!enabled.checked || enabled.disabled) return;
     run(event.submitter, target, async () => {
-      const { apiKey, clearKey, enabled, ...data } = values(modelForm);
-      const result = await api('/config/model', 'PUT', {
-        ...data, enabled: Boolean(enabled), apiKey: clearKey ? '' : apiKey || undefined,
-      });
-      modelForm.elements.apiKey.value = '';
-      modelForm.elements.apiKey.placeholder = result.apiKey ? '已配置，留空保留' : '输入 API Key';
-      modelForm.elements.clearKey.checked = false;
-      feedback(target, '模型配置已保存');
+      const data = { enabled: true };
+      sections.forEach(section => section.appendSettings(data));
+      enabled.disabled = true;
+      try {
+        const result = await api('/config/model', 'PUT', data);
+        sections.forEach(section => section.receiveSettings(result));
+        feedback(target, '模型配置已保存');
+      } finally {
+        enabled.disabled = false;
+      }
     });
   };
 }
@@ -599,8 +993,78 @@ function exchange(page) {
     }, '正在导入…');
   };
   $('[data-review]', page).onclick = () => {
-    Object.assign(ruleFilters, { q: '', layer: '', tag: '', status: 'DRAFT' });
+    Object.assign(ruleFilters, { q: '', layer: '', tags: [], status: 'DRAFT' });
   };
+}
+
+function bindDocumentJobs(page) {
+  const list = $('[data-document-jobs]', page);
+  const results = $('[data-job-results]', page);
+  const labels = { pending: '待处理', processing: '处理中', completed: '完成', failed: '失败' };
+  let jobs = [];
+  let snapshot;
+  let openedJob;
+  async function refreshJobs() {
+    if (!page.isConnected) return;
+    try {
+      const data = await api('/miner/jobs');
+      if (!page.isConnected) return;
+      jobs = data.jobs;
+      const next = JSON.stringify(jobs);
+      if (next !== snapshot) {
+        snapshot = next;
+        list.innerHTML = jobs.map(job => `<div class="document-job">
+          <div class="document-job-name">
+            <strong>${esc(job.filename)}</strong>
+            <small class="muted">${esc(new Date(job.created_at).toLocaleString('zh-CN'))}
+              ${job.status === 'completed' ? ` · 共 ${job.rule_ids.length} 条规则` : ''}</small>
+            ${job.error ? `<p class="document-job-error">${esc(job.error)}</p>` : ''}
+          </div>
+          <span class="pill job-${esc(job.status)}">${esc(labels[job.status])}</span>
+          ${job.status === 'completed' && job.rule_ids.length
+            ? `<button type="button" data-open-job="${esc(job.id)}">查看规则</button>` : ''}
+        </div>`).join('') || '<p class="help">暂无文档提取任务。</p>';
+      }
+    } catch {
+      if (page.isConnected) {
+        snapshot = undefined;
+        list.innerHTML = '<p class="help">任务列表暂时无法加载。</p>';
+      }
+    } finally {
+      if (page.isConnected) setTimeout(refreshJobs, 2000);
+    }
+  }
+  async function renderResults(job) {
+    const nodes = await api('/nodes');
+    if (!page.isConnected || openedJob !== job) return;
+    const ids = new Set(job.rule_ids);
+    const rules = nodes.filter(node => ids.has(node.id));
+    results.hidden = false;
+    results.innerHTML = `<h3>${esc(job.filename)} · 提取结果</h3>` +
+      (rules.map(node => `<button type="button" data-job-rule="${esc(node.id)}">
+        <span>${esc(node.title)}</span>${badge(node.status)}</button>`).join('') ||
+        '<p class="help">此任务生成的规则已不在规则库中。</p>');
+  }
+  list.onclick = event => {
+    const button = event.target.closest('[data-open-job]');
+    const job = jobs.find(item => item.id === button?.dataset.openJob);
+    if (!job) return;
+    openedJob = job;
+    run(button, $('#notice'), () => renderResults(job), '加载中…');
+  };
+  results.onclick = event => {
+    const button = event.target.closest('[data-job-rule]');
+    if (!button || !openedJob) return;
+    const job = openedJob;
+    run(button, $('#notice'), async () => {
+      const [rules, config] = await Promise.all([api('/nodes'), api('/config/layers')]);
+      const rule = rules.find(node => node.id === button.dataset.jobRule);
+      if (!rule) throw Error('规则已不存在。');
+      if (!page.isConnected || openedJob !== job || drawer.open) return;
+      editRule(config.layers, rules, rule, () => renderResults(job));
+    }, '加载中…');
+  };
+  void refreshJobs();
 }
 
 async function navigate() {
@@ -619,7 +1083,7 @@ async function navigate() {
   page.innerHTML = '<p class="empty" role="status">正在加载…</p>';
   view.replaceChildren(page);
   try {
-    await { nodes: rules, miner, query, config: settings, exchange }[tab](page, $('#actions'));
+    await { nodes: rules, miner, query, config: layerSettings, model: modelSettings, exchange }[tab](page, $('#actions'));
   } catch (error) {
     if (!page.isConnected) return;
     page.innerHTML = '<section class="panel stack"><p>页面加载失败，请重试。</p><div><button>重新加载</button></div></section>';
@@ -628,6 +1092,5 @@ async function navigate() {
   }
 }
 
-api('/config/layers').then(config => { $('#workspace').textContent = config.project; }).catch(() => {});
 window.addEventListener('hashchange', navigate);
 navigate();

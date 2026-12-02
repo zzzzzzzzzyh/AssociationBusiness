@@ -18,9 +18,6 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
     "test": "pnpm build && tsc -p tsconfig.test.json && node --test dist/test/*.test.js"
   },
-  "devDependencies": {
-    "@logic-index/web": "workspace:*"
-  },
   "dependencies": {
     "@logic-index/core": "workspace:*",
     "@modelcontextprotocol/sdk": "^1.12.0",

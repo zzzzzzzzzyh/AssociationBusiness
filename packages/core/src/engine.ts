@@ -5,6 +5,8 @@ import { SqliteIndexStore, type IndexStore } from './store.js';
 import { RuleWorkspace } from './workspace.js';
 import { ManifestEntrySchema, type QueryOptions, type QueryResult, type LogicNode, type ConflictReport } from './types.js';
 
+const modeRank = { BASELINE: 2, GUIDANCE: 1, ADVISORY: 0 };
+
 const global = (node: LogicNode) => node.status === 'ACTIVE' && node.tags.some(tag => tag === 'global' || tag === 'global_style');
 const normalizePath = (path: string) => path.replaceAll('\\', '/').replace(/^\.\//, '');
 function pathMatches(path: string, pattern: string) {
@@ -19,7 +21,7 @@ export class LogicIndexEngine {
 
   async listLayers() {
     const layers = this.store.getConfig()?.layers ?? [];
-    return layers.sort((a, b) => b.priority - a.priority);
+    return [...layers].sort((a, b) => modeRank[b.mode] - modeRank[a.mode]);
   }
 
   private eligible(node: LogicNode, options: QueryOptions) {
@@ -134,9 +136,8 @@ export class LogicIndexEngine {
 
   async lookupByTags(options: { tags: string[]; includeGlobal?: boolean }) {
     return this.store.readSnapshot(() => {
-      const layers = new Set((this.store.getConfig()?.layers ?? []).filter(layer => layer.enable_tag_lookup).map(layer => layer.id));
       const ids = new Set(this.store.lookupTags(options.tags));
-      return this.store.getNodes().filter(node => layers.has(node.layer) && node.status === 'ACTIVE'
+      return this.store.getNodes().filter(node => node.status === 'ACTIVE'
         && (ids.has(node.id) || (options.includeGlobal !== false && global(node))));
     });
   }

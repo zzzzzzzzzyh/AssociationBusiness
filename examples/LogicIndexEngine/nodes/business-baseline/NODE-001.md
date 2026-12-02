@@ -2,9 +2,8 @@
 id: "NODE-001"
 layer: "business-baseline"
 title: "资金订单与开票主体一致性基线"
-level: "INVARIANT"
 status: "ACTIVE"
-tags: ["billing", "invoice"]
+tags: ["billing", "invoice", "invariant"]
 citation:
   source: ""
   clause: ""

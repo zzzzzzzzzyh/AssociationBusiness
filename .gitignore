@@ -11,16 +11,16 @@ build/
 *.db
 *.tsbuildinfo
 generated/
-.logic-index/uploads/
-.logic-index/cache/
-.logic-index/*.sqlite*
+.logic-index/
 
 # Environment & local secrets
 .env
 .env.*
 !.env.example
+logic-index.config.json
 
 # Logs & OS files
 *.log
 .DS_Store
 Thumbs.db
+.idea/

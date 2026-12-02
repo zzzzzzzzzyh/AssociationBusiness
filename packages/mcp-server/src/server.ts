@@ -2,7 +2,7 @@ import { resolve } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { LogicIndexEngine, LogicNodeFrontmatterSchema, RuleWorkspace, SafeIdSchema, SqliteIndexStore, indexPath, sanitizeBusinessText, type LogicNode, type QueryResult } from '@logic-index/core';
+import { LogicIndexEngine, LogicNodeFrontmatterSchema, RuleTagsDescription, RuleWorkspace, SafeIdSchema, SqliteIndexStore, indexPath, sanitizeBusinessText, type LogicNode, type QueryResult } from '@logic-index/core';
 
 export interface LogicIndexMcpServerOptions {
   rootDir: string;
@@ -19,14 +19,31 @@ function result(value: unknown, arrayKey: string): CallToolResult {
   };
 }
 
+const ruleWritingGuidance = [
+  'Submit one draft per distinct business question. Keep branches and exceptions that answer the same question together.',
+  'Use a short topic title, such as "活动报名资格", without embedding conditions, thresholds, or outcomes in the title.',
+  'Write the rule in plain business language. Keep it as short as possible while preserving the scope, decision or constraint, and necessary exceptions.',
+  'Describe what the business requires. Avoid code snippets, implementation steps, algorithms, and technical identifiers. Put source code paths in code_paths and give a short source name in source when known.',
+  RuleTagsDescription,
+].join(' ');
+
 /** Await startup indexing before connecting a transport. Closing the server or
  * transport releases an internally created engine, but never an injected one.
  * Array results use named structuredContent wrappers because MCP requires objects.
  */
-export async function createLogicIndexMcpServer(options: LogicIndexMcpServerOptions): Promise<McpServer> {
+export async function createLogicIndexMcpServer(options: LogicIndexMcpServerOptions, initializedWorkspace?: RuleWorkspace): Promise<McpServer> {
   const rootDir = resolve(options.rootDir);
   const engine = options.engine ?? new LogicIndexEngine(rootDir, new SqliteIndexStore(indexPath(rootDir, options.dbPath)));
-  const server = new McpServer({ name: '@logic-index/mcp-server', version: '0.1.0' });
+  const server = new McpServer(
+    { name: '@logic-index/mcp-server', version: '0.1.0' },
+    {
+      instructions: [
+        'Use search_rules to check existing published rules before proposing a draft.',
+        'Use propose_rule with target_rule_id to revise an existing rule that answers the same business question.',
+        ruleWritingGuidance,
+      ].join(' '),
+    },
+  );
   let closed = false;
   const release = () => {
     if (!closed) {
@@ -38,8 +55,8 @@ export async function createLogicIndexMcpServer(options: LogicIndexMcpServerOpti
   const close = server.close.bind(server);
   server.close = async () => { try { await close(); } finally { release(); } };
   try {
-    const workspace = new RuleWorkspace(engine);
-    await workspace.initialize();
+    const workspace = initializedWorkspace ?? new RuleWorkspace(engine);
+    if (!initializedWorkspace) await workspace.initialize();
     const layers = z.array(SafeIdSchema).optional();
     const readOnly = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
     const publicRule = ({ filePath: _filePath, ...rule }: LogicNode) => rule;
@@ -50,11 +67,10 @@ export async function createLogicIndexMcpServer(options: LogicIndexMcpServerOpti
 
     server.registerTool('list_layers', {
       description: 'List layer definitions and tags used by published rules.',
-      inputSchema: { audience: z.enum(['business', 'dev']).optional() }, annotations: readOnly,
-    }, async ({ audience }) => {
-      const definitions = (await engine.listLayers()).filter(layer => !audience || layer.audience.includes(audience));
-      const layerIds = new Set(definitions.map(layer => layer.id));
-      const published = engine.store.getNodes().filter(node => node.status === 'ACTIVE' && layerIds.has(node.layer));
+      inputSchema: {}, annotations: readOnly,
+    }, async () => {
+      const definitions = await engine.listLayers();
+      const published = engine.store.getNodes().filter(node => node.status === 'ACTIVE');
       const tags = [...new Set(published.flatMap(node => node.tags))].sort();
       return result({ layers: definitions, tags }, 'layers');
     });
@@ -68,7 +84,8 @@ export async function createLogicIndexMcpServer(options: LogicIndexMcpServerOpti
       description: 'Search active rules by query, tags or code paths. Limit applies to ranked seeds.',
       inputSchema: {
         layers, query: z.string().optional(),
-        tags: z.array(z.string()).optional(), code_paths: z.array(z.string()).optional(),
+        tags: z.array(z.string()).optional().describe('Match any of these exact, independent tag values. Tags have no hierarchy or prefix matching.'),
+        code_paths: z.array(z.string()).optional(),
         limit: z.number().int().nonnegative().optional(),
       }, annotations: readOnly,
     }, async args => result(publicResult(await engine.searchRules(args)), 'result'));
@@ -78,13 +95,15 @@ export async function createLogicIndexMcpServer(options: LogicIndexMcpServerOpti
       inputSchema: { ids: z.array(SafeIdSchema), include_neighbors: z.boolean().optional() }, annotations: readOnly,
     }, async args => result(publicResult(engine.getRules(args.ids, args.include_neighbors)), 'result'));
 
-    const proposal = LogicNodeFrontmatterSchema.omit({ id: true, status: true, level: true }).extend({
-      level: LogicNodeFrontmatterSchema.shape.level.default('INVARIANT'),
-      body: z.string().trim().min(1),
-      target_rule_id: SafeIdSchema.optional(),
+    const proposal = LogicNodeFrontmatterSchema.omit({ id: true, status: true, provenance: true, citation: true }).extend({
+      title: LogicNodeFrontmatterSchema.shape.title.describe('Short business topic. Put conditions, thresholds and outcomes in body.'),
+      body: z.string().trim().min(1).describe('Answer one business question concisely in plain language. Include only applicable conditions, the rule itself, and necessary exceptions. Avoid code and implementation details.'),
+      code_paths: LogicNodeFrontmatterSchema.shape.code_paths.describe('Optional source code paths or globs. Keep paths and implementation identifiers out of the title and body.'),
+      source: z.string().trim().min(1).optional().describe('Optional source name for a new rule, such as a document title or repository. Creation date and import method are recorded automatically.'),
+      target_rule_id: SafeIdSchema.optional().describe('The active rule ID when proposing a revision of the same business rule. Omit for a new rule.'),
     });
     server.registerTool('propose_rule', {
-      description: 'Submit a rule draft for human review when draft proposals are enabled.',
+      description: 'Submit a new or revised rule as a draft for human review. ' + ruleWritingGuidance,
       inputSchema: proposal.shape,
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     }, async args => {

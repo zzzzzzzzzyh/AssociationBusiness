@@ -38,10 +38,10 @@ test('zero-config code mining, cache, outDir and tag map',async t=>{
  const second=await mineCode(options);assert.deepEqual(first.map(n=>n.id),second.map(n=>n.id));assert.equal(persistedDrafts(root).length,first.length);
  const out=await mineCode({...options,outDir:join(root,'custom-nodes')});assert.ok(out.every(n=>n.filePath?.includes('custom-nodes')));
 });
-for(const extension of ['md','txt'])test('Chinese policy '+extension+' preserves exact quotes',async t=>{
+for(const extension of ['md','txt'])test('Chinese policy '+extension+' preserves source slices and records document provenance',async t=>{
  const root=await fixture(t),filePath=join(root,'policy.'+extension);const original='# 协会管理办法\r\n\r\n第一章 总则\r\n第一条 为加强管理制定本办法。\r\n第二章 业务要求\r\n第二条 会员应当按时缴费。\r\n不得拖欠。\r\n第三条 支出必须经过审批。\r\n附录 说明\r\n第四条 联系地址。\r\n';await writeFile(filePath,original);
  const clauses=await extractDocumentClauses(filePath);assert.deepEqual(clauses.map(c=>c.clause),['第二条','第三条']);for(const c of clauses)assert.equal(c.text,original.slice(c.start,c.end));
- const nodes=await mineDocument({filePath,rootDir:root,layer:'policy-advisory',tags:['membership'],sourceName:'协会办法',effectiveDate:'2026-01-01'});assert.equal(nodes.length,2);for(const n of nodes){assert.equal(n.status,'DRAFT');assert.equal(n.citation.quote,clauses.find(c=>c.clause===n.citation.clause)!.text);assert.equal(n.citation.source,'协会办法');assert.equal(n.citation.effective_date,'2026-01-01');}assert.equal(persistedDrafts(root).length,2);
+ const nodes=await mineDocument({filePath,rootDir:root,layer:'policy-advisory',tags:['membership'],sourceName:'协会办法'});assert.equal(nodes.length,2);for(const [index,n] of nodes.entries()){assert.equal(n.status,'DRAFT');assert.equal(n.body,clauses[index].text.trim());assert.equal(n.provenance.source,'协会办法');assert.equal(n.provenance.method,'document');assert.ok(n.provenance.created_at);assert.equal(n.citation,undefined);}assert.equal(persistedDrafts(root).length,2);
  assert.equal((await mineDocument({filePath,rootDir:root,layer:'policy-advisory',maxClauses:0})).length,0);
 });
 test('CLI lint and build create a persistent SQLite index and manifest',async t=>{
@@ -53,12 +53,12 @@ test('CLI lint and build create a persistent SQLite index and manifest',async t=
  assert.equal(JSON.parse(imported.stdout).pending,1);
  await assert.rejects(run(process.execPath,[cli,'mine:doc','--root',root]),/Missing --file/);
 });
-test('model batching, cache and hallucinated document quotes are locally controlled',async t=>{
+test('model extraction groups document fragments and preserves manual tags',async t=>{
  const root=await fixture(t),dir=join(root,'source');await mkdir(dir);await writeFile(join(dir,'order.ts'),source);let calls=0;
- const server=createServer((req,res)=>{let body='';req.on('data',chunk=>body+=chunk);req.on('end',()=>{calls++;const input=JSON.parse(body);assert.equal(input.response_format.type,'json_object');const doc=input.messages[0].content.startsWith('Select');res.setHeader('Content-Type','application/json');res.end(JSON.stringify({choices:[{message:{content:JSON.stringify(doc?{clauses:[{index:0,tags:['fees'],quote:'invented'}]}:{cards:[{title:'审批约束',body:'OrderService 只有负责人可以审批'}]})}}]}));});});
+ const server=createServer((req,res)=>{let body='';req.on('data',chunk=>body+=chunk);req.on('end',()=>{calls++;const input=JSON.parse(body);assert.equal(input.response_format.type,'json_object');const doc=input.messages[0].content.startsWith('Extract actionable');res.setHeader('Content-Type','application/json');res.end(JSON.stringify({choices:[{message:{content:JSON.stringify(doc?{cards:[{title:'协会收费要求',body:'会员须缴费；支出须审批。',tags:['fees'],source_indices:[0,1]}]}:{cards:[{title:'审批约束',body:'OrderService 只有负责人可以审批'}]})}}]}));});});
  await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));t.after(()=>new Promise<void>((r,reject)=>server.close(e=>e?reject(e):r())));const address=server.address();assert.ok(address&&typeof address==='object');
  const modelConfig=ModelConfigSchema.parse({enabled:true,baseUrl:`http://127.0.0.1:${address.port}/v1`,apiKey:'test',chatModel:'test'});
  const options={dir,rootDir:root,tags:['orders'],layer:'baseline',modelConfig};await mineCode(options);await mineCode(options);assert.equal(calls,1);
- const filePath=join(root,'policy.md');await writeFile(filePath,'第一条 会员必须缴费。\n第二条 支出必须审批。');const nodes=await mineDocument({filePath,rootDir:root,layer:'baseline',modelConfig});assert.equal(nodes.length,1);assert.equal(nodes[0].citation.quote,'第一条 会员必须缴费。\n');assert.equal(calls,2);
+ const filePath=join(root,'policy.md');await writeFile(filePath,'第一条 会员必须缴费。\n第二条 支出必须审批。');const nodes=await mineDocument({filePath,rootDir:root,layer:'baseline',tags:['policy','fees'],modelConfig});assert.equal(nodes.length,1);assert.equal(nodes[0].title,'协会收费要求');assert.equal(nodes[0].body,'会员须缴费；支出须审批。');assert.deepEqual(nodes[0].tags,['policy','fees']);assert.equal(nodes[0].citation,undefined);assert.equal(calls,2);
 });
 

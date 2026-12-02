@@ -5,7 +5,7 @@ import * as ts from 'typescript/unstable/ast';
 import {API} from 'typescript/unstable/sync';
 import {z} from 'zod';
 import {stringify} from 'yaml';
-import {importMinedRules,loadModelConfig,type RuleInput,LogicNodeFrontmatterSchema,type LogicNode,type ModelConfig} from '@logic-index/core';
+import {importMinedRules,loadModelConfig,modelConnection,type RuleInput,LogicNodeFrontmatterSchema,type LogicNode,type ModelConfig} from '@logic-index/core';
 import {extractJson} from './llm.js';
 import {sanitizeBusinessText} from './sanitizer.js';
 export interface CodeSignal{type:'state'|'guard'|'permission'|'test';file:string;line:number;text:string;messages:string[]}
@@ -44,7 +44,9 @@ const Drafts=z.object({cards:z.array(z.object({title:z.string().min(1),body:z.st
 /** outDir, when specified, is the nodes directory; cards are grouped beneath it by layer. */
 export async function mineCode(o:MineCodeOptions):Promise<LogicNode[]>{
  const extracted=await extractCodeSignals(o.dir),config=o.modelConfig??await loadModelConfig(o.rootDir);
- const key=createHash('sha256').update(JSON.stringify({version:1,hash:extracted.hash,dir:resolve(o.dir),tags:o.tags,layer:o.layer,model:[config.enabled,config.baseUrl,config.chatModel,Boolean(config.apiKey)]})).digest('hex');
+ const chatEnabled=config.enabled&&config.chatEnabled!==false;
+ const connection=modelConnection(config,'chat');
+ const key=createHash('sha256').update(JSON.stringify({version:1,hash:extracted.hash,dir:resolve(o.dir),tags:o.tags,layer:o.layer,model:[chatEnabled,connection.baseUrl,config.chatModel,Boolean(connection.apiKey)]})).digest('hex');
  const cache=join(o.rootDir,'.logic-index','miner-cache',key+'.json');let drafts:z.infer<typeof Drafts>;
  try{drafts=Drafts.parse(JSON.parse(await readFile(cache,'utf8')));}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;
  drafts=await extractJson(config,'Distill pure business rules without identifiers or paths. Return {"cards":[{"title":"business rule","body":"constraint"}]}.',extracted.signals,Drafts)??{cards:extracted.signals.map(s=>{const messages=s.messages.map(m=>sanitizeBusinessText(m,extracted.identifiers)).filter(Boolean);const body=s.type==='state'?`允许的业务状态：${messages.join('、')||'待确认'}。`:messages.join('；')||(s.type==='permission'?'业务操作必须经过授权。':'操作须满足业务前置条件，具体条件待确认。');return {title:body.slice(0,80),body};})};
@@ -57,7 +59,8 @@ export async function mineCode(o:MineCodeOptions):Promise<LogicNode[]>{
  const nodes:LogicNode[]=[],rules:RuleInput[]=[],seen=new Set<string>();
  for(const draft of drafts.cards){const body=sanitizeBusinessText(draft.body,extracted.identifiers)||'业务规则待确认。',title=sanitizeBusinessText(draft.title,extracted.identifiers)||'业务规则草稿';if(seen.has(body))continue;seen.add(body);
  const id='CODE-'+createHash('sha256').update(JSON.stringify([resolve(o.dir),o.layer,o.tags,body])).digest('hex').slice(0,20);
- const front=LogicNodeFrontmatterSchema.parse({id,layer:o.layer,title,status:'DRAFT',level:'INVARIANT',tags:o.tags,code_paths:codePaths});
+ const front=LogicNodeFrontmatterSchema.parse({id,layer:o.layer,title,status:'DRAFT',tags:o.tags,code_paths:codePaths,
+ provenance:{source:codeRoot&&codeRoot!=='..'&&!codeRoot.startsWith('../')?codeRoot:basename(resolve(o.dir)),method:'code',created_at:new Date().toISOString()}});
  if(o.outDir){const filePath=join(o.outDir,o.layer,id+'.md');await mkdir(dirname(filePath),{recursive:true});await writeFile(filePath,'---\n'+stringify(front)+'---\n\n'+body+'\n','utf8');nodes.push({...front,body,filePath});}else rules.push({...front,body});}
  if(o.tagMapOut){await mkdir(dirname(o.tagMapOut),{recursive:true});await writeFile(o.tagMapOut,'# DRAFT: review before use\n'+stringify({mappings:[{pattern:'**/*',tags:o.tags}],always_include_tags:['global_style']}),'utf8');}return o.outDir?nodes:importMinedRules(o.rootDir,rules,o.dbPath);
 }

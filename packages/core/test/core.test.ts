@@ -8,11 +8,11 @@ import {LogicIndexEngine,SqliteIndexStore,LayersConfigFileSchema,LogicNodeFrontm
 
 async function fixture(t:{after:(fn:()=>Promise<void>)=>void}){
  const root=await mkdtemp(join(tmpdir(),'logic-index-'));const engine=new LogicIndexEngine(root);t.after(async()=>{engine.close();await rm(root,{recursive:true,force:true});});
- const config=LayersConfigFileSchema.parse({version:'1',project:'test',layers:[{id:'base',name:'Baseline',priority:200,mode:'BASELINE',audience:['dev','business'],require_citation:false,enable_tag_lookup:true,description:''},{id:'advice',name:'Advice',priority:100,mode:'ADVISORY',audience:['business'],require_citation:true,enable_tag_lookup:false,description:''}]});
+ const config=LayersConfigFileSchema.parse({version:'1',layers:[{id:'base',name:'Baseline',mode:'BASELINE',description:''},{id:'advice',name:'Advice',mode:'ADVISORY',description:''}]});
  const workspace=new RuleWorkspace(engine);
  await workspace.configure(config);
  const input=(id:string,extra:Record<string,unknown>={})=>({
-  ...LogicNodeFrontmatterSchema.parse({id,layer:'base',title:id,level:'INVARIANT',status:'ACTIVE',...extra}),
+  ...LogicNodeFrontmatterSchema.parse({id,layer:'base',title:id,status:'ACTIVE',...extra}),
   body:String(extra.body??'Body '+id),
  });
  function add(id:string,extra:Record<string,unknown>={}){
@@ -43,12 +43,56 @@ test('older rule constraints and applicability remain searchable in the body',as
  const legacyFile=join(root,'legacy.md');
  await writeData(legacyFile,'---\nid: old-file\nlayer: base\ntitle: Older format\nlevel: INVARIANT\nstatus: ACTIVE\ninvariants: [Pay first.]\n---\n\nPay first.\n');
  const { loadNode }=await import('../src/index.js');
- assert.equal((await loadNode(legacyFile)).body,'Pay first.');
+ const legacy = await loadNode(legacyFile);
+ assert.equal(legacy.body,'Pay first.');
+ assert.deepEqual(legacy.tags,['invariant']);
+ assert.equal(Object.hasOwn(legacy,'level'),false);
+});
+
+test('opening a legacy database migrates rule categories and indexes only published tags', async t => {
+ const {root,input,config}=await fixture(t);
+ const path=join(root,'legacy.sqlite');
+ const published={...input('published',{tags:['billing','style']}),level:'STYLE'};
+ const draft={...input('revision',{status:'DRAFT'}),level:'GUIDANCE'};
+ const legacyConfig={...config,layers:[
+  {...config.layers[1],priority:999,audience:['business'],require_citation:true,enable_tag_lookup:false},
+  {...config.layers[0],priority:1},
+ ]};
+ const old=new SqliteIndexStore(path);
+ try {
+  old.db.prepare('INSERT INTO nodes VALUES(?,?,?)').run(published.id,JSON.stringify(published),Buffer.from(new Float32Array([1,0]).buffer));
+  old.db.prepare('INSERT INTO rule_drafts VALUES(?,?)').run(draft.id,JSON.stringify(draft));
+  old.db.prepare("INSERT INTO index_metadata VALUES('rule_config',?)").run(JSON.stringify(legacyConfig));
+ } finally {
+  old.close();
+ }
+
+ for(let open=0;open<2;open++){
+  const store=new SqliteIndexStore(path);
+  try {
+   const engine=new LogicIndexEngine(root,store);
+   const layers=await engine.listLayers();
+   assert.deepEqual(layers.map(layer=>layer.mode),['BASELINE','ADVISORY']);
+   assert.ok(layers.every(layer=>!Object.hasOwn(layer,'priority')));
+   for (const field of ['audience','require_citation','enable_tag_lookup']) {
+    assert.ok(layers.every(layer=>!Object.hasOwn(layer,field)));
+   }
+   assert.deepEqual(store.getNodes()[0].tags,['billing','style']);
+   assert.deepEqual(store.getDrafts()[0].tags,['guidance']);
+   assert.ok(store.getNodes().concat(store.getDrafts()).every(node=>!Object.hasOwn(node,'level')));
+   assert.deepEqual(store.lookupTags(['style']),[published.id]);
+   assert.deepEqual(store.lookupTags(['guidance']),[]);
+   assert.deepEqual(store.search('style'),[published.id]);
+   assert.deepEqual(store.vectorSearch(new Float32Array([1,0])),[published.id]);
+  } finally {
+   store.close();
+  }
+ }
 });
 test('permissive tags, statuses, global injection and limit',async t=>{const {engine,add}=await fixture(t);await add('a',{tags:['billing']});await add('b',{tags:['other']});await add('style',{tags:['global_style']});await add('draft',{status:'DRAFT'});await add('old',{status:'DEPRECATED',tags:['global']});await engine.rebuildFromWorkspace();for(const tags of [undefined,[],['billing']])assert.equal((await engine.queryNodesWithContext({tags})).nodes.length,3);assert.equal((await engine.queryNodesWithContext({includeDrafts:true})).nodes.length,4);assert.deepEqual((await engine.queryNodesWithContext({tags:['billing'],limit:1})).nodes.map(n=>n.id),['a','style']);await assert.rejects(engine.queryNodesWithContext({limit:-1}));});
-test('one hop only and structured conflicts include both priorities and modes',async t=>{const {engine,add}=await fixture(t);await add('a',{tags:['hit'],relations:{depends_on:['b'],conflicts_with:['policy']}});await add('b',{relations:{depends_on:['c']}});await add('c');await add('policy',{layer:'advice',citation:{source:'Law',clause:'1'}});await engine.rebuildFromWorkspace();const r=await engine.queryNodesWithContext({tags:['hit'],limit:1});assert.deepEqual(r.nodes.map(n=>n.id),['a','b','policy']);assert.equal(r.conflicts.length,1);assert.deepEqual(r.conflicts[0].layers.map(l=>l.priority),[200,100]);assert.deepEqual(Object.keys(r.conflicts[0]).sort(),['layers','nodes']);assert.equal(r.conflicts[0].nodes[1].body,'Body policy');});
+test('one hop only and structured conflicts include both layer modes',async t=>{const {engine,add}=await fixture(t);await add('a',{tags:['hit'],relations:{depends_on:['b'],conflicts_with:['policy']}});await add('b',{relations:{depends_on:['c']}});await add('c');await add('policy',{layer:'advice',citation:{source:'Law',clause:'1'}});await engine.rebuildFromWorkspace();const r=await engine.queryNodesWithContext({tags:['hit'],limit:1});assert.deepEqual(r.nodes.map(n=>n.id),['a','b','policy']);assert.equal(r.conflicts.length,1);assert.deepEqual(r.conflicts[0].layers.map(l=>l.mode),['BASELINE','ADVISORY']);assert.deepEqual(Object.keys(r.conflicts[0]).sort(),['layers','nodes']);assert.equal(r.conflicts[0].nodes[1].body,'Body policy');});
 test('Chinese FTS ranks relevant cards and handles punctuation safely',async t=>{const {engine,add}=await fixture(t);await add('unrelated',{body:'系统展示样式'});await add('invoice',{title:'资金开票规则',body:'开票主体必须与收款主体一致'});await engine.rebuildFromWorkspace();assert.equal(engine.store.search('开票')[0],'invoice');assert.equal((await engine.queryNodesWithContext({query:'开票',limit:1})).nodes[0].id,'invoice');assert.deepEqual(engine.store.search('" * OR ()'),[]);assert.equal(engine.store.search('票')[0],'invoice');});
-test('tag lookup enforces opt-in layers and includeGlobal',async t=>{const {engine,add}=await fixture(t);await add('a',{tags:['billing']});await add('style',{tags:['global_style']});await add('scoped',{tags:['billing'],body:'适用于境内订单。'});await add('policy',{layer:'advice',tags:['billing'],citation:{source:'Law',clause:'1'}});await engine.rebuildFromWorkspace();assert.deepEqual((await engine.lookupByTags({tags:['billing']})).map(n=>n.id),['a','scoped','style']);assert.equal((await engine.lookupByTags({tags:['billing'],includeGlobal:false})).length,2);assert.deepEqual(await engine.lookupByTags({tags:[],includeGlobal:false}),[]);});
+test('tag lookup includes all layers and honors includeGlobal',async t=>{const {engine,add}=await fixture(t);await add('a',{tags:['billing']});await add('style',{tags:['global_style']});await add('scoped',{tags:['billing'],body:'适用于境内订单。'});await add('policy',{layer:'advice',tags:['billing'],citation:{source:'Law',clause:'1'}});await engine.rebuildFromWorkspace();assert.deepEqual((await engine.lookupByTags({tags:['billing']})).map(n=>n.id),['a','policy','scoped','style']);assert.equal((await engine.lookupByTags({tags:['billing'],includeGlobal:false})).length,3);assert.deepEqual(await engine.lookupByTags({tags:[],includeGlobal:false}),[]);});
 test('initialization ignores rule files, and rebuilding uses persisted SQLite versions',async t=>{
  const {root,input}=await fixture(t);
  const ignored=await saveNode(root,input('file-rule'));
@@ -68,7 +112,7 @@ test('initialization ignores rule files, and rebuilding uses persisted SQLite ve
  store.close();
 
  const reopened=new LogicIndexEngine(root,new SqliteIndexStore(path));
- t.after(()=>reopened.close());
+ try {
  const rules=new RuleWorkspace(reopened);
  await rules.initialize();
  await rules.rebuild();
@@ -83,20 +127,26 @@ test('initialization ignores rule files, and rebuilding uses persisted SQLite ve
  assert.equal(reopened.getRules([rule.id]).nodes[0].body,'Revision pending');
  assert.deepEqual(reopened.store.getDrafts(),[]);
  await assert.rejects(readFile(join(root,'nodes/business-baseline/db-rule.md')),{code:'ENOENT'});
+ } finally {
+  reopened.close();
+ }
 });
 
 test('initialization does not adopt rule rows without a rule configuration',async t=>{
  const {root,input}=await fixture(t);
  const store=new SqliteIndexStore(join(root,'unconfigured.sqlite'));
- t.after(()=>store.close());
+ try {
  const node=normalizeRule(input('unconfigured'));
  store.commit([{id:node.id,node}],[]);
  const workspace=new RuleWorkspace({rootDir:root,store});
  await assert.rejects(workspace.initialize(),/Use an empty database path/);
  assert.equal(store.getConfig(),undefined);
  assert.deepEqual(store.getNodes(),[node]);
+ } finally {
+  store.close();
+ }
 });
-test('linter aggregates schemas, citation, IDs, relation targets, layers and cycles',async t=>{const {root,input,config}=await fixture(t);await saveLayersConfig(root,config);const add=(id:string,extra:Record<string,unknown>={})=>saveNode(root,input(id,extra));await add('a',{relations:{depends_on:['b'],conflicts_with:['missing']}});await add('b',{relations:{depends_on:['a']}});await add('policy',{layer:'advice'});await copyFile(join(root,'nodes/base/a.md'),join(root,'nodes/base/duplicate.md'));await add('unknown',{layer:'unknown'});await writeData(join(root,'nodes/base/bad.md'),'---\nid: 42\n---\n');const r=await lintKnowledgeBase(root);for(const code of ['SCHEMA','CITATION','DUPLICATE_ID','RELATION_TARGET','UNKNOWN_LAYER','CYCLE'])assert.ok(r.errors.some(e=>e.code===code),code);await writeData(join(root,'layers.config.yaml'),'layers: []');assert.ok((await lintKnowledgeBase(root)).errors.some(e=>e.code==='CONFIG'));});
+test('linter aggregates schemas, IDs, relation targets, layers and cycles',async t=>{const {root,input,config}=await fixture(t);await saveLayersConfig(root,config);const add=(id:string,extra:Record<string,unknown>={})=>saveNode(root,input(id,extra));await add('a',{relations:{depends_on:['b'],conflicts_with:['missing']}});await add('b',{relations:{depends_on:['a']}});await add('policy',{layer:'advice'});await copyFile(join(root,'nodes/base/a.md'),join(root,'nodes/base/duplicate.md'));await add('unknown',{layer:'unknown'});await writeData(join(root,'nodes/base/bad.md'),'---\nid: 42\n---\n');const r=await lintKnowledgeBase(root);for(const code of ['SCHEMA','DUPLICATE_ID','RELATION_TARGET','UNKNOWN_LAYER','CYCLE'])assert.ok(r.errors.some(e=>e.code===code),code);await writeData(join(root,'layers.config.yaml'),'layers: []');assert.ok((await lintKnowledgeBase(root)).errors.some(e=>e.code==='CONFIG'));});
 test('provided example validates and loads without modifying it',async()=>{const root=resolve('../../examples/LogicIndexEngine');assert.equal((await lintKnowledgeBase(root)).valid,true);assert.equal((await loadNodes(root)).length,2);});
 test('rule Markdown accepts Windows line endings with or without a UTF-8 BOM', async () => {
  const path = resolve('../../examples/LogicIndexEngine/nodes/business-baseline/NODE-001.md');

@@ -47,6 +47,38 @@ export class SqliteIndexStore implements IndexStore {
       CREATE TABLE IF NOT EXISTS node_relations(source TEXT NOT NULL,target TEXT NOT NULL,type TEXT NOT NULL,PRIMARY KEY(source,target,type));
       CREATE VIRTUAL TABLE IF NOT EXISTS nodes_fts USING fts5(id UNINDEXED,content);
     `);
+    try {
+      this.migrateRuleLevels();
+    } catch (error) {
+      this.db.close();
+      throw error;
+    }
+  }
+
+  private migrateRuleLevels() {
+    const selectNodes = this.db.prepare("SELECT id,data FROM nodes WHERE json_type(data,'$.level') IS NOT NULL");
+    const selectDrafts = this.db.prepare("SELECT id,data FROM rule_drafts WHERE json_type(data,'$.level') IS NOT NULL");
+    if (!selectNodes.get() && !selectDrafts.get()) return;
+
+    this.transaction('BEGIN IMMEDIATE', () => {
+      const updateNode = this.db.prepare('UPDATE nodes SET data=? WHERE id=?');
+      const updateDraft = this.db.prepare('UPDATE rule_drafts SET data=? WHERE id=?');
+      const insertTag = this.db.prepare('INSERT OR IGNORE INTO tag_mappings VALUES(?,?)');
+      const deleteFts = this.db.prepare('DELETE FROM nodes_fts WHERE id=?');
+      const insertFts = this.db.prepare('INSERT INTO nodes_fts VALUES(?,?)');
+      for (const row of selectNodes.all()) {
+        const node = parseRuleData(JSON.parse(row.data as string));
+        updateNode.run(JSON.stringify(node), row.id);
+        if (node.status !== 'ACTIVE') continue;
+        for (const tag of node.tags) insertTag.run(tag, row.id);
+        deleteFts.run(row.id);
+        insertFts.run(row.id, tokenizeSearch([node.title, node.body, ...node.tags].join(' ')).join(' '));
+      }
+      for (const row of selectDrafts.all()) {
+        const draft = parseRuleData(JSON.parse(row.data as string));
+        updateDraft.run(JSON.stringify(draft), row.id);
+      }
+    });
   }
 
   private metadata(key: string): unknown {
