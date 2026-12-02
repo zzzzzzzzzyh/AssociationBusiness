@@ -21,9 +21,10 @@ engine.close();
 ```
 
 For a shared rule pack, use `RuleWorkspace.initialize()` on startup and
-`RuleWorkspace.rebuild()` after direct edits to its files. Publication updates the
-SQLite index in one transaction and exports the active manifest to
-`generated/manifest.json`. Active rules and pending revisions use separate files.
+`RuleWorkspace.rebuild()` to regenerate indexes from SQLite. Publication updates
+the rule version and its indexes in one transaction and exports the active
+manifest to `generated/manifest.json`. SQLite stores both current rules and drafts.
+Legacy workspace files are read once on initialization.
 
 `searchRules()` matches query, tags and code paths against published rules. Every
 declared context dimension must match. The limit applies to ranked seeds, with

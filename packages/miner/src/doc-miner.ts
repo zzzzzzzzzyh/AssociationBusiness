@@ -5,10 +5,10 @@ import {fileURLToPath} from 'node:url';
 import {basename,extname} from 'node:path';
 import {createHash} from 'node:crypto';
 import {z} from 'zod';
-import {loadModelConfig,importMinedRules,type RuleInput,LogicNodeFrontmatterSchema,type LogicNode,type ModelConfig} from '@logic-index/core';
+import {loadModelConfig,importMinedRules,type RuleInput,type RuleWorkspace,LogicNodeFrontmatterSchema,type LogicNode,type ModelConfig} from '@logic-index/core';
 import {extractJson} from './llm.js';
 export interface DocumentClause{clause:string;text:string;start:number;end:number}
-export interface MineDocumentOptions{filePath:string;layer:string;rootDir:string;tags?:string[];sourceName?:string;effectiveDate?:string;modelConfig?:ModelConfig;maxClauses?:number;dbPath?:string}
+export interface MineDocumentOptions{filePath:string;layer:string;rootDir:string;tags?:string[];sourceName?:string;effectiveDate?:string;modelConfig?:ModelConfig;maxClauses?:number;dbPath?:string;workspace?:RuleWorkspace}
 const run=promisify(execFile);
 export async function extractDocumentClauses(filePath:string):Promise<DocumentClause[]>{
  let text:string;const ext=extname(filePath).toLowerCase();
@@ -45,6 +45,6 @@ export async function mineDocument(o:MineDocumentOptions):Promise<LogicNode[]>{
  const source=o.sourceName??basename(o.filePath),id='DOC-'+createHash('sha256').update(JSON.stringify([source,o.layer,clause.clause,clause.text])).digest('hex').slice(0,20);
  const front=LogicNodeFrontmatterSchema.parse({id,layer:o.layer,title:clause.text.trim().split(/\r?\n/)[0].replace(/^#+\s*/, '').slice(0,120),level:'HIGH_ADVICE',status:'DRAFT',tags:entry.tags?.length?entry.tags:o.tags??[],alternatives:entry.alternatives,citation:{source,clause:clause.clause,quote:clause.text,effective_date:o.effectiveDate??''}});
  rules.push({...front,body:clause.text});}
- }return importMinedRules(o.rootDir,rules,o.dbPath);
+ }return o.workspace?o.workspace.importMined(rules):importMinedRules(o.rootDir,rules,o.dbPath);
 }
 

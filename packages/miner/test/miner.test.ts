@@ -6,10 +6,14 @@ import {fileURLToPath} from 'node:url';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {createServer} from 'node:http';
-import {ModelConfigSchema,loadNodes} from '@logic-index/core';
+import {ModelConfigSchema,SqliteIndexStore,indexPath} from '@logic-index/core';
 import {extractCodeSignals,mineCode,mineDocument,extractDocumentClauses,sanitizeBusinessText} from '@logic-index/miner';
 const packageRoot=fileURLToPath(new URL('../../',import.meta.url));
 const run=promisify(execFile);
+function persistedDrafts(root:string){
+ const store=new SqliteIndexStore(indexPath(root));
+ try{return store.getDrafts();}finally{store.close();}
+}
 async function fixture(t:{after:(fn:()=>Promise<void>)=>void}){const path=await mkdtemp(join(packageRoot,'.miner-test-'));t.after(()=>rm(path,{recursive:true,force:true}));return path;}
 const source=`enum OrderState { Pending='待审批', Approved='已批准' }
 type PaymentState = '已支付' | '未支付';
@@ -31,13 +35,13 @@ test('zero-config code mining, cache, outDir and tag map',async t=>{
  const root=await fixture(t),dir=join(root,'source');await mkdir(dir);await writeFile(join(dir,'order.ts'),source);
  const options={dir,rootDir:root,tags:['orders'],layer:'business-baseline',tagMapOut:join(root,'.logic-index','tag-map.yaml')};
  const first=await mineCode(options);assert.ok(first.length>=4);assert.ok(first.every(n=>n.status==='DRAFT'&&n.tags.includes('orders')));assert.ok(first.every(n=>!n.body.includes('OrderService')&&!n.body.includes('order.ts')));assert.match(await readFile(options.tagMapOut,'utf8'),/mappings:/);
- const second=await mineCode(options);assert.deepEqual(first.map(n=>n.id),second.map(n=>n.id));assert.equal((await loadNodes(root)).length,first.length);
- const out=await mineCode({...options,outDir:join(root,'custom-nodes')});assert.ok(out.every(n=>n.filePath.includes('custom-nodes')));
+ const second=await mineCode(options);assert.deepEqual(first.map(n=>n.id),second.map(n=>n.id));assert.equal(persistedDrafts(root).length,first.length);
+ const out=await mineCode({...options,outDir:join(root,'custom-nodes')});assert.ok(out.every(n=>n.filePath?.includes('custom-nodes')));
 });
 for(const extension of ['md','txt'])test('Chinese policy '+extension+' preserves exact quotes',async t=>{
  const root=await fixture(t),filePath=join(root,'policy.'+extension);const original='# 协会管理办法\r\n\r\n第一章 总则\r\n第一条 为加强管理制定本办法。\r\n第二章 业务要求\r\n第二条 会员应当按时缴费。\r\n不得拖欠。\r\n第三条 支出必须经过审批。\r\n附录 说明\r\n第四条 联系地址。\r\n';await writeFile(filePath,original);
  const clauses=await extractDocumentClauses(filePath);assert.deepEqual(clauses.map(c=>c.clause),['第二条','第三条']);for(const c of clauses)assert.equal(c.text,original.slice(c.start,c.end));
- const nodes=await mineDocument({filePath,rootDir:root,layer:'policy-advisory',tags:['membership'],sourceName:'协会办法',effectiveDate:'2026-01-01'});assert.equal(nodes.length,2);for(const n of nodes){assert.equal(n.status,'DRAFT');assert.equal(n.citation.quote,clauses.find(c=>c.clause===n.citation.clause)!.text);assert.equal(n.citation.source,'协会办法');assert.equal(n.citation.effective_date,'2026-01-01');}assert.equal((await loadNodes(root)).length,2);
+ const nodes=await mineDocument({filePath,rootDir:root,layer:'policy-advisory',tags:['membership'],sourceName:'协会办法',effectiveDate:'2026-01-01'});assert.equal(nodes.length,2);for(const n of nodes){assert.equal(n.status,'DRAFT');assert.equal(n.citation.quote,clauses.find(c=>c.clause===n.citation.clause)!.text);assert.equal(n.citation.source,'协会办法');assert.equal(n.citation.effective_date,'2026-01-01');}assert.equal(persistedDrafts(root).length,2);
  assert.equal((await mineDocument({filePath,rootDir:root,layer:'policy-advisory',maxClauses:0})).length,0);
 });
 test('CLI lint and build create a persistent SQLite index and manifest',async t=>{
@@ -52,6 +56,6 @@ test('model batching, cache and hallucinated document quotes are locally control
  await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));t.after(()=>new Promise<void>((r,reject)=>server.close(e=>e?reject(e):r())));const address=server.address();assert.ok(address&&typeof address==='object');
  const modelConfig=ModelConfigSchema.parse({enabled:true,baseUrl:`http://127.0.0.1:${address.port}/v1`,apiKey:'test',chatModel:'test'});
  const options={dir,rootDir:root,tags:['orders'],layer:'baseline',modelConfig};await mineCode(options);await mineCode(options);assert.equal(calls,1);
- const filePath=join(root,'policy.md');await writeFile(filePath,'第一条 会员必须缴费。\n第二条 支出必须审批。');const nodes=await mineDocument({filePath,rootDir:root,layer:'policy',modelConfig});assert.equal(nodes.length,1);assert.equal(nodes[0].citation.quote,'第一条 会员必须缴费。\n');assert.equal(calls,2);
+ const filePath=join(root,'policy.md');await writeFile(filePath,'第一条 会员必须缴费。\n第二条 支出必须审批。');const nodes=await mineDocument({filePath,rootDir:root,layer:'baseline',modelConfig});assert.equal(nodes.length,1);assert.equal(nodes[0].citation.quote,'第一条 会员必须缴费。\n');assert.equal(calls,2);
 });
 

@@ -1,9 +1,9 @@
 import { matchesGlob } from 'node:path';
-import { loadLayersConfig, loadModelConfig } from './config.js';
+import { loadModelConfig } from './config.js';
 import { EmbeddingClient } from './embedding.js';
 import { SqliteIndexStore, type IndexStore } from './store.js';
 import { matchesContext } from './context.js';
-import { loadEditableRules } from './loader.js';
+import { RuleWorkspace } from './workspace.js';
 import { ManifestEntrySchema, type QueryOptions, type QueryResult, type LogicNode, type ConflictReport } from './types.js';
 
 const global = (node: LogicNode) => node.status === 'ACTIVE' && node.tags.some(tag => tag === 'global' || tag === 'global_style');
@@ -16,10 +16,10 @@ function pathMatches(path: string, pattern: string) {
 export class LogicIndexEngine {
   constructor(readonly rootDir: string, readonly store: IndexStore = new SqliteIndexStore()) {}
 
-  async rebuildFromWorkspace() { return this.store.rebuildFromWorkspace(this.rootDir); }
+  async rebuildFromWorkspace() { return new RuleWorkspace(this).rebuild(); }
 
   async listLayers() {
-    const layers = this.store.isReady() ? this.store.getLayers() : (await loadLayersConfig(this.rootDir)).layers;
+    const layers = this.store.getConfig()?.layers ?? [];
     return layers.sort((a, b) => b.priority - a.priority);
   }
 
@@ -30,7 +30,8 @@ export class LogicIndexEngine {
   }
 
   async getIndexManifest(options: QueryOptions = {}) {
-    return this.store.getNodes().filter(node => this.eligible(node, options)).map(node => ManifestEntrySchema.parse(node));
+    return this.store.readSnapshot(() => this.queryNodes(options).filter(node => this.eligible(node, options))
+      .map(node => ManifestEntrySchema.parse(node)));
   }
 
   getPublishedManifest(layers?: string[]) {
@@ -68,7 +69,7 @@ export class LogicIndexEngine {
       };
     });
     const byId = new Map(nodes.map(node => [node.id, node]));
-    const layers = new Map(this.store.getLayers().map(layer => [layer.id, layer]));
+    const layers = new Map((this.store.getConfig()?.layers ?? []).map(layer => [layer.id, layer]));
     const conflicts: ConflictReport[] = [];
     const seen = new Set<string>();
     for (const a of nodes) {
@@ -90,15 +91,21 @@ export class LogicIndexEngine {
     return { nodes, conflicts };
   }
 
+  private queryNodes(options: QueryOptions) {
+    const nodes = this.store.getNodes();
+    return options.includeDrafts
+      ? [...new Map([...nodes, ...this.store.getDrafts()].map(node => [node.id, node])).values()]
+      : nodes;
+  }
+
   private async query(options: QueryOptions, manifestFallback: boolean): Promise<QueryResult> {
     if (options.limit !== undefined && (!Number.isInteger(options.limit) || options.limit < 0)) {
       throw new Error('limit must be a non-negative integer');
     }
     const query = options.query?.trim();
     const vector = query ? await new EmbeddingClient(await loadModelConfig(this.rootDir)).embed(query) : undefined;
-    const editable = options.includeDrafts ? await loadEditableRules(this.rootDir) : undefined;
     return this.store.readSnapshot(() => {
-      const eligible = (editable ?? this.store.getNodes()).filter(node => this.eligible(node, options));
+      const eligible = this.queryNodes(options).filter(node => this.eligible(node, options));
       const ids = new Set(eligible.map(node => node.id));
       const ranked: string[][] = [];
       if (options.tags?.length) ranked.push(this.store.lookupTags(options.tags));
@@ -132,7 +139,7 @@ export class LogicIndexEngine {
 
   async lookupByTags(options: Pick<QueryOptions, 'context'> & { tags: string[]; includeGlobal?: boolean }) {
     return this.store.readSnapshot(() => {
-      const layers = new Set(this.store.getLayers().filter(layer => layer.enable_tag_lookup).map(layer => layer.id));
+      const layers = new Set((this.store.getConfig()?.layers ?? []).filter(layer => layer.enable_tag_lookup).map(layer => layer.id));
       const ids = new Set(this.store.lookupTags(options.tags));
       return this.store.getNodes().filter(node => layers.has(node.layer) && this.eligible(node, options)
         && (ids.has(node.id) || (options.includeGlobal !== false && global(node))));

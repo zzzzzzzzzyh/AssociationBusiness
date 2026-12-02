@@ -26,7 +26,7 @@
 | 抽象概念 | 定义与职责 | 典型配置示例 |
 | :--- | :--- | :--- |
 | **Logic Layer（逻辑层）** | 规则的逻辑分组单元，定义层优先级、干预定位（`ADVISORY`/`GUIDANCE`/`BASELINE`）及扩展校验规则 | `L1: 政策规范参考层 (ADVISORY)`<br>`L2: 平台业务基线层 (BASELINE)` |
-| **Logic Node（原子节点）** | 最小可检索、可引用的规则单元（`YAML Frontmatter + Markdown`） | 一条政策条款、一个状态机约束、一条通用交互风格契约 |
+| **Logic Node（原子节点）** | 最小可检索、可引用的规则单元，存于 SQLite，可交换为 `YAML Frontmatter + Markdown` | 一条政策条款、一个状态机约束、一条通用交互风格契约 |
 | **Rule Attributes（规则属性）** | 用于多维精准定位的元数据属性，统一挂载在节点上 | `tags`（业务标签）、`code_paths`（可选，代码提取规则自带的来源目录 Glob）、`context_match`（场景画像） |
 | **Relation Edge（关系边）** | 节点间的语义依赖或互斥关系，用于 1 跳补全与冲突提示 | `DEPENDS_ON`, `CONFLICTS_WITH`, `GOVERNED_BY` |
 
@@ -35,12 +35,12 @@
 ## 三、 功能模块需求细分
 
 ### M1：可插拔多层配置引擎（Layer Registry）
-* **M1.1 逻辑层注册（`layers.config.yaml`）**：支持用户声明 1~N 个逻辑层，配置层 ID、名称、权重顺序（`priority`）、定位模式（`ADVISORY` / `GUIDANCE` / `BASELINE`）、审核策略（`require_review`，默认开启）及必填字段策略（如 `require_citation`）。
-* **M1.2 Schema 校验器（Linter）**：校验所有原子节点文件的 YAML 元数据合法性、必选字段、ID 唯一性、标签词典规范及依赖边闭环检测。
+* **M1.1 逻辑层注册（SQLite）**：支持用户声明 1~N 个逻辑层，配置层 ID、名称、权重顺序（`priority`）、定位模式（`ADVISORY` / `GUIDANCE` / `BASELINE`）、审核策略（`require_review`，默认开启）及必填字段策略（如 `require_citation`）。
+* **M1.2 Schema 校验器（Linter）**：校验规则字段、逻辑层、引用要求、ID 唯一性、关联目标及依赖环。结构化文件先通过 Schema 校验，再参与关联校验。
 
 ### M2：统一多维索引与图谱构建（Unified Index & Graph）
 * **M2.1 全局轻量清单（Manifest）**：自动编译精简的全局目录（`id`、`layer`、`title`、`tags`、`code_paths`、`summary`），供外部 Agent 第一步快速浏览路由。
-* **M2.2 属性倒排与邻接图谱**：构建 `tag → node_ids`、`code_path_glob → node_ids` 倒排索引，以及节点间的 `depends_on` / `conflicts_with` 邻接表。
+* **M2.2 属性倒排与邻接图谱**：构建 `tag → node_ids` 倒排索引和关系边表。代码路径由应用层做 Glob 匹配，查询在内存展开规则关系。
 * **M2.3 统一混合检索引擎**：同一条查询管线支持任意组合传入 `query`（自然语言）、`tags`、`code_paths`、`layers`、`context`、`status`，并内置全量检索 + 1 跳图谱补全。
 
 ### M3：上下文过滤（Context Filtering）
@@ -59,10 +59,11 @@
 * **M5.2 文档拆卡提取（`mine:doc`）**：对外部政策/规范文档（PDF/Word/MD）按条款结构切分，批量抽取约束并回溯截取引文 `citation.quote`，按目标层的审核策略保存卡片。
 
 ### M6：Web 后台管理工作台（Admin Web UI）
-* **M6.1 系统与层配置管理**：可视化调整 `layers.config.yaml`（增删逻辑层、权重优先级、模式与校验开关）、上下文画像字典及模型接入配置（OpenAI 兼容接口，支持零配置降级）。
+* **M6.1 系统与层配置管理**：在管理台调整数据库中的逻辑层配置（增删逻辑层、权重优先级、模式与校验开关）、上下文画像字典及模型接入配置（OpenAI 兼容接口，支持零配置降级）。
 * **M6.2 文档上传与 Miner 触发**：支持在 Web 端上传政策/规范文档（PDF、Word、Markdown 等）并触发 `mine:doc` 拆卡流水线，查看每张卡的提取与发布状态，并审核待发布的草稿。
-* **M6.3 规则卡全生命周期管理**：支持原子节点（`YAML + Markdown`）的在线新建、编辑、删除、`DRAFT → ACTIVE` 审核发布、状态上下线（`ACTIVE` / `DEPRECATED`）、关联关系维护；规则列表支持按状态、逻辑层、标签和关键字筛选，在侧边表单保存并发布或停用。
-* **M6.4 索引维护**：支持在管理台触发全量索引重建并查看 Schema 校验结果，以及直接进行检索测试调试。
+* **M6.3 规则卡全生命周期管理**：支持原子节点的在线新建、编辑、删除、`DRAFT → ACTIVE` 审核发布、状态上下线（`ACTIVE` / `DEPRECATED`）、关联关系维护；规则列表支持按状态、逻辑层、标签和关键字筛选，在侧边表单保存并发布或停用。
+* **M6.4 索引维护**：支持从 SQLite 中的规则重建全文、标签和关系索引，查看校验结果及测试查询。
+* **M6.5 结构化规则交换**：支持导入与导出单条 Markdown 和带版本标识的 ZIP 规则包。交换直接保留规则字段和 ID，适用目标层审核策略。
 
 ---
 
@@ -70,47 +71,13 @@
 
 ### 4.1 总体分层架构
 
-```text
-+-----------------------------------------------------------------------------+
-|                        1. 外部宿主与接入层 (Host Clients)                     |
-|   [管理后台：Web Admin UI]    [任意外部 Agent：Cursor / Claude / Dify / 自研]  |
-+-------------------+----------------------------------+----------------------+
-                    | (REST API)                       | (MCP Protocol / HTTP)
-                    v                                  v
-+-----------------------------------------------------------------------------+
-|                    2. 纯知识供给服务层 (MCP Server & Web API)                |
-|                                                                             |
-|  [MCP Tools — 仅供给准确知识与受控接收 DRAFT，推理交由外部 Agent 完成]       |
-|   - list_layers()     // 获取逻辑层定义与标签/画像词典                        |
-|   - get_manifest()    // 获取轻量全局索引清单                                 |
-|   - search_rules()    // 统一多维检索（query / tags / code_paths / context） |
-|   - get_rules()       // 按 ID 精确拉取完整节点及 1 跳关联/冲突节点           |
-|   - propose_rule()    // 受控写入：校验+防泄漏后仅落盘为 DRAFT，待后台人工审核 |
-|                                                                             |
-|  [Admin API]  层配置读写 | 文档上传触发 Miner | 规则CRUD与审核 | 重建索引     |
-+--------------------------------------+--------------------------------------+
-                                       |
-                                       v
-+-----------------------------------------------------------------------------+
-|                    3. 核心索引与检索引擎 (Core Engine & Miner)               |
-|                                                                             |
-|  [Index Pipeline]   Schema校验 -> Manifest & 属性倒排构建 -> 图谱邻接表       |
-|  [Unified Search]   画像严格过滤 -> 属性匹配/混合召回(RRF) -> 1跳展开与冲突标注 |
-|  [Init Miner]       AST静态降噪 / 文档按条切分 -> OpenAI兼容蒸馏 -> Sanitizer |
-+--------------------------------------+--------------------------------------+
-                                       |
-                                       v
-+-----------------------------------------------------------------------------+
-|                    4. 知识真源与嵌入式索引库 (Knowledge Store)                |
-|                                                                             |
-|  +----------------------------------+  +----------------------------------+ |
-|  | 静态真源仓库 (Git: YAML + MD)     |  | 嵌入式索引库 (SQLite / Postgres)  | |
-|  | - layers.config.yaml (层定义)     |  | - tag_mappings / path_globs      | |
-|  | - nodes/<layer_id>/*.md (原子卡)  |  | - nodes_fts (FTS5 BM25)          | |
-|  | - generated/manifest.json (清单)  |  | - vectors (Float32 BLOB / vec)   | |
-|  +----------------------------------+  | - node_relations (图谱边表)       | |
-|                                        +----------------------------------+ |
-+-----------------------------------------------------------------------------+
+```mermaid
+flowchart LR
+    Web["Web 管理台"] --> Core["规则校验与发布"]
+    Miner["文档提取与 CLI"] --> Core
+    Core --> DB["SQLite 规则与索引"]
+    DB --> MCP["MCP 规则查询"]
+    Core <-->|"导入与导出"| Files["Markdown / ZIP"]
 ```
 
 ### 4.2 推荐 GitHub 工程目录结构
@@ -124,9 +91,9 @@ LogicIndexEngine/                   # 通用开源工程根目录
 │   └── web/                        # Web 后台管理工作台：配置、文档上传触发提取、规则CRUD与审核
 ├── examples/                       # 开箱即用的多领域规则包示例
 │   └── LogicIndexEngine/           # 【领域实例】“政策规范 + 业务基线”双层规则包示例
-│       ├── layers.config.yaml
+│       ├── layers.config.yaml      # 默认层定义，首次启动导入 SQLite
 │       ├── contexts/               # 上下文画像字典样例
-│       └── nodes/
+│       └── nodes/                  # 示例种子，首次启动读取一次
 │           ├── policy-advisory/    # L1：政策规范层（ADVISORY模式）
 │           └── business-baseline/  # L2：业务基线与风格层（BASELINE模式）
 └── docs/
@@ -136,10 +103,17 @@ LogicIndexEngine/                   # 通用开源工程根目录
 ### 4.3 索引存储选型与统一混合检索机制
 
 #### A. 零部署嵌入式存储引擎（`IndexStore` 抽象）
-引擎通过 `IndexStore` 接口解耦底层存储，**默认内置单文件 SQLite 方案（无需部署数据库服务）**，开源克隆即用；高并发团队服务端可平滑切换为 PostgreSQL（`pgvector`）：
-* **多维属性倒排与图谱邻接表**：普通 SQL 表存储 `tag_mappings`、`code_path_globs` 与 `node_relations`，实现毫秒级精确匹配与 1 跳关联扩展；
-* **全文检索（BM25）**：利用 SQLite 原生 **FTS5** 虚表实现关键词打分；中文通过应用层预分词（如 `segmentit` / `jieba`）或内置 `trigram` 分词器解决空格分词限制；
-* **向量语义匹配**：5000 条以内规范体量默认将 `Float32Array` 向量以 `BLOB` 存表并在内存做精确余弦点积（1~3ms、零原生跨平台编译依赖），也可选配 `sqlite-vec` 扩展做 SQL KNN 查询。
+**规则和逻辑层配置以规则包目录下的 `.logic-index/index.sqlite` 为唯一数据源。** Web、MCP 和 CLI 对同一规则包指向同一数据库。源文档上传、画像样例和模型接入配置仍可独立保存在文件中。
+
+| 存储对象 | 职责 |
+| --- | --- |
+| `nodes` | 每条规则当前的生效版或停用版，含正文、来源及关联字段 |
+| `rule_drafts` | 新规则的待审稿和已有规则的待审修订。同一个规则 ID 可同时拥有生效版和待审修订 |
+| `index_metadata` | 逻辑层定义、审核开关及初始化标记 |
+| `nodes_fts`、`tag_mappings`、`node_relations` | 生效规则的 BM25 全文检索、标签倒排与关系边。中文词项包括单字及相邻双字 |
+| `nodes.embedding` | 可选向量，存为 Float32 BLOB，使用余弦相似度匹配 |
+
+发布、停用与删除在同一事务中更新规则版本和受影响的索引。MCP 从 SQLite 读取生效版和目录。`generated/manifest.json` 是可重新生成的文件导出。Markdown 规则和 ZIP 用于交换与迁移，见第 7.4 节。
 
 #### B. 统一四步检索漏斗与零配置降级策略
 * **统一模型接口与零配置降级**：语义向量化与 `miner` 蒸馏统一对接 **OpenAI 兼容接口**（可配置 `BASE_URL` / `API_KEY` / `MODEL`）。
@@ -166,8 +140,8 @@ LogicIndexEngine/                   # 通用开源工程根目录
 
 ## 五、 核心配置与数据契约
 
-### 5.1 逻辑层配置文件（`layers.config.yaml`）
-通过配置文件即可插拔扩展任意逻辑层，以下展示将**“政策规范 + 业务基线”**作为两层接入的示例：
+### 5.1 逻辑层配置
+逻辑层由 Web 写入 SQLite。以下 YAML 为首次初始化及 ZIP 交换的配置格式，示例包含政策规范层和业务基线层。
 
 ```yaml
 version: "1.0"
@@ -198,17 +172,19 @@ layers:
 | --- | --- | --- |
 | Web 编辑 | 保存为草稿，由审核人在 Web 发布 | 可以保存草稿，也可以显式发布 |
 | 内置 Miner（Web 上传或 CLI 导入） | 新增或变更的规则进入待审队列 | 新增或变更的规则通过校验后自动发布 |
+| 结构化 Markdown / ZIP 导入 | 校验通过后进入待审队列 | 校验通过后可直接发布，源文件标为停用的规则仍进入待审队列 |
 | MCP `propose_rule`（写入口已启用） | 仅生成待审草稿 | 仍仅生成待审草稿，由审核人在 Web 发布 |
 
-所有发布入口共用第 7.2 节的发布流程及校验。修订已生效规则时，待审稿保存在 `drafts/<layer>/<id>.md`，当前生效版本保留在 `nodes/`。审核发布前继续供应原版本。
+所有发布入口共用第 7.2 节的发布流程及校验。修订已生效规则时，待审稿和当前生效版使用同一个规则 ID，分别存入 SQLite 的 `rule_drafts` 和 `nodes`。审核发布前继续供应原版本。
 
-### 5.2 统一原子节点 Schema（`YAML Frontmatter + Markdown`）
+### 5.2 规则字段与 Markdown 交换格式
 
-所有逻辑层共用同一套顶层契约。`code_paths` 作为规则的可选属性，仅在规则由代码提取或强关联特定模块目录时存在：
+所有逻辑层共用同一套字段定义。Markdown 使用 `---` 分隔的 YAML 文件头保存元数据，随后是正文。`code_paths` 作为规则的可选属性，仅在规则由代码提取或强关联特定模块目录时存在：
 
-```yaml
+```markdown
+---
 id: "NODE-001"
-layer: "business-baseline"          # 对应 layers.config.yaml 中的 layer.id
+layer: "business-baseline"          # 对应目标数据库中的 layer.id
 title: "资金订单与开票主体一致性基线"
 level: "INVARIANT"                  # 层内分级：HIGH_ADVICE | GUIDANCE | INVARIANT | STYLE
 status: "ACTIVE"                    # ACTIVE | DRAFT | DEPRECATED
@@ -235,6 +211,9 @@ citation:                           # 依据溯源（require_citation=true 时�
 relations:
   depends_on: []
   conflicts_with: []
+---
+
+开票时核对订单收款主体。已开票订单的金额变更须走红冲或退费流程。
 ```
 
 ---
@@ -249,7 +228,7 @@ relations:
 
 | Tool 名称 | 权限 | 输入参数 | 返回内容与职责 |
 | :--- | :--- | :--- | :--- |
-| `list_layers` | 只读 | 无 | 返回 `layers.config.yaml` 层配置（含 `priority`、`mode`）、可用 `tags` 词典及 `context` 画像字段定义 |
+| `list_layers` | 只读 | 无 | 返回数据库中的层配置（含 `priority`、`mode`）、可用 `tags` 词典及 `context` 画像字段定义 |
 | `get_manifest` | 只读 | `layers?`, `status?`（仅接受 `ACTIVE`） | 返回已生效规则的轻量目录清单（`id`、`layer`、`title`、`tags`、`code_paths`、`summary`），供接入方大模型自行点选 |
 | `search_rules` | 只读 | `query?`, `tags?`, `code_paths?`, `layers?`, `context?`, `limit?` | 统一多维检索入口，返回按相关性/层级排序的完整规则节点、1 跳关联节点与冲突说明 |
 | `get_rules` | 只读 | `ids[]`, `include_neighbors?` | 按节点 ID 精确读取完整卡片内容及关联图谱节点 |
@@ -293,7 +272,7 @@ npx logic-index mine:doc --file ./policies/regulation.pdf --layer policy-advisor
 ```
 
 ### 7.2 规范日常维护与静态巡检（Living Sync）
-1. **Web 工作台在线维护**：日常规则的新增、修订、`DRAFT → ACTIVE` 发布及过期下线（`DEPRECATED`）均可在 Web 后台完成。Web 和 MCP 对同一规则包使用同一个发布索引（SQLite 部署时解析到同一数据库文件）。发布或停用时先校验候选版本，再原子更新可查询的规则、目录、全文索引、属性映射和关系。索引提交后才向 Web 返回成功。已运行的 MCP 在下一次请求读取新的发布版本。若使用缓存，应按发布版本刷新。失败时保留上一次完整发布结果，候选稿可重试。全量重建用于维护和恢复，日常发布无需手动重建或重启 MCP。
+1. **Web 工作台在线维护**：日常规则的新增、修订、`DRAFT → ACTIVE` 发布及过期下线（`DEPRECATED`）均可在 Web 后台完成。Web 和 MCP 对同一规则包使用同一个发布索引（SQLite 部署时解析到同一数据库文件）。发布或停用时先校验候选版本，再原子更新可查询的规则、目录、全文索引、属性映射和关系。索引提交后才向 Web 返回成功。已运行的 MCP 在下一次请求读取新的发布版本。若使用缓存，应按发布版本刷新。失败时保留上一次完整发布结果，候选稿可重试。全量重建用于维护和恢复，日常发布无需手动重建或重启 MCP。重建索引时以数据库里的规则为输入。
 2. **属性与目录有效性 Linter**：CI 或管理台重建索引时执行 0 成本静态校验：① 校验 `tags` 词典与关系边合法性；② 对携带了 `code_paths` 属性的规则，检查对应路径是否在目标仓库中仍有效，防止重构后残留失效路径。
 3. **外部文档版本对比**：记录源文件 Hash 与复核周期，上传新版规范文档时仅对变更章节重跑抽取并标红受影响卡片。
 
@@ -311,10 +290,24 @@ npx logic-index mine:doc --file ./policies/regulation.pdf --layer policy-advisor
 | 停用一张被其他卡引用的规则 | 停用成功后的首次查询中，目录、搜索、ID 直取、关联项及冲突提示均不再返回该卡。 |
 | 在 `require_review: false` 的层分别导入文档、调用已启用的 `propose_rule` | 校验通过的 Miner 规则自动生效；Agent 提议保持草稿，直到人工发布。 |
 
+### 7.4 结构化规则交换与迁移
+
+| 操作 | 数据和审核行为 |
+| --- | --- |
+| 导出单条规则 | 生成 `<id>.md`。有待审修订时导出待审稿，其他情况导出当前版本 |
+| 导出规则包 | 生成 ZIP，包含版本标记 `manifest.json`、`layers.config.yaml` 和 `rules/<layer>/<id>.md`。每条 ID 导出一个版本，优先使用当前生效或停用版，只有草稿时导出草稿 |
+| 导入 Markdown / ZIP | 解析原始字段，批量校验 ID、层、引用和关系。保留原 ID，按目标层审核策略入库。ZIP 可补齐缺失的层，新增层默认需要审核。同名层配置和目标系统的 Agent 写入开关沿用目标配置 |
+| 同 ID 再导入 | 内容相同则跳过。内容变更按目标层审核策略形成修订或发布。若已有生效或停用版且存在不同的待审修订，整批拒绝，保留待审修订 |
+| 完整环境搬迁 | 使用 SQLite 的一致性备份恢复规则状态、当前版本和待审修订。原始上传、模型配置和画像文件按需另行备份 |
+
+结构化导入直接解析文件，避免触发文档拆卡及模型请求。允许直接发布的导入规则会立即加入关键词、标签和关系索引。启用向量时，可通过重建索引补齐向量。Web 提供 **规则导入与导出** 页面、规则详情中的 Markdown 下载，以及 `POST /api/rules/import?filename=...`（请求体为文件字节）、`GET /api/rules/export`（ZIP）、`GET /api/rules/export/<id>`（Markdown）。CLI 提供 `rules:import --file` 和 `rules:export --out [--id]`。
+
+旧版规则包首次打开时，从 `layers.config.yaml`、`nodes/` 和 `drafts/` 一次性迁移，保留已有状态。成功后索引重建和日常维护使用 SQLite。旧文件保留作备份，改动旧文件后需要使用结构化导入入口提交。
+
 ## 八、 开源工程演进路线图
 
 | 阶段 | 核心目标 | 交付物 |
 | :--- | :--- | :--- |
-| **Phase 1：通用底座、冷启动与 Web 管理台 MVP** | 实现多层配置解析、统一属性倒排（`tags` / `code_paths`）与 `FTS5` 检索、极简 MCP Server（4 读 + 1 受控 `propose_rule`）、`mine:code` / `mine:doc` CLI，以及 Web 后台管理工作台（层与模型配置、文档上传提取、规则 CRUD 与 `DRAFT` 审核） | `@logic-index/core`、`@logic-index/miner`、`@logic-index/mcp-server`、`@logic-index/web` 及 `examples/LogicIndexEngine` 示例包 |
+| **Phase 1：通用底座、冷启动与 Web 管理台 MVP** | 实现多层配置解析、统一属性倒排（`tags` / `code_paths`）与 `FTS5` 检索、极简 MCP Server（4 读 + 1 受控 `propose_rule`）、`mine:code` / `mine:doc` CLI，以及 Web 后台管理工作台（层与模型配置、文档上传提取、SQLite 规则管理与审核、Markdown / ZIP 交换） | `@logic-index/core`、`@logic-index/miner`、`@logic-index/mcp-server`、`@logic-index/web` 及 `examples/LogicIndexEngine` 示例包 |
 | **Phase 2：向量增强与多端生态** | 补全向量相似度粗排与 RRF 融合（`BLOB` / `sqlite-vec` / `pgvector`）、多仓库增量同步脚本及标准化外部 Agent 接入示例（Cursor / Dify / CI Review 示例配置） | 向量检索插件、外部 Agent 接入范例集、文档版本 Diff 工具 |
 | **Phase 3：图谱可视化与高级治理** | 提供多层关系图谱交互式可视化、跨层冲突模拟沙盒及更多行业示例规则包 | 图谱可视化面板、多行业 Example Packs |

@@ -29,4 +29,4 @@ logic-index lint --root ./knowledge
 logic-index build --root ./knowledge --db .logic-index/index.sqlite
 ```
 
-`build` validates the workspace, persists the SQLite index, and writes `generated/manifest.json`. Relative `--db` paths resolve under `--root`. Lint failures and invalid command options exit nonzero.
+`build` validates the database, regenerates its indexes, and writes `generated/manifest.json`. Relative `--db` paths resolve under `--root`. Lint failures and invalid command options exit nonzero.

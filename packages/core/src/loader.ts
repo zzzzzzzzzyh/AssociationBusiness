@@ -17,11 +17,24 @@ export async function nodeFiles(root: string, directory = 'nodes') {
   return files;
 }
 
-export async function loadNode(filePath: string): Promise<LogicNode> {
-  const parsed = matter(await readFile(filePath, 'utf8'), { engines: { yaml: s => parse(s) } });
-  const front = LogicNodeFrontmatterSchema.parse(parsed.data);
-  const body = parsed.content.trim();
-  return { ...front, body, filePath, summary: front.summary ?? body.replace(/\s+/g, ' ').slice(0, 200) };
+export function normalizeRule(input: RuleInput): LogicNode {
+  const front = LogicNodeFrontmatterSchema.parse(input);
+  const body = input.body.trim();
+  return { ...front, body, summary: front.summary ?? body.replace(/\s+/g, ' ').slice(0, 200) };
+}
+
+export function parseRuleMarkdown(text: string): LogicNode {
+  const parsed = matter(text, { engines: { yaml: s => parse(s) } });
+  return normalizeRule({ ...LogicNodeFrontmatterSchema.parse(parsed.data), body: parsed.content });
+}
+
+export function ruleMarkdown(input: RuleInput) {
+  const front = LogicNodeFrontmatterSchema.parse(input);
+  return '---\n' + stringify(front) + '---\n\n' + input.body.trim() + '\n';
+}
+
+export async function loadNode(filePath: string) {
+  return { ...parseRuleMarkdown(await readFile(filePath, 'utf8')), filePath };
 }
 
 export async function loadNodes(root: string, directory = 'nodes') {
@@ -29,12 +42,11 @@ export async function loadNodes(root: string, directory = 'nodes') {
 }
 
 export function nodeDestination(root: string, rule: RuleInput, existing?: LogicNode, directory = 'nodes') {
-  return join(root, directory, rule.layer, existing?.layer === rule.layer ? basename(existing.filePath) : rule.id + '.md');
+  return join(root, directory, rule.layer, existing?.layer === rule.layer && existing.filePath ? basename(existing.filePath) : rule.id + '.md');
 }
 
 export async function writeNode(path: string, input: RuleInput) {
-  const front = LogicNodeFrontmatterSchema.parse(input);
-  await writeData(path, '---\n' + stringify(front) + '---\n\n' + input.body.trim() + '\n');
+  await writeData(path, ruleMarkdown(input));
   return loadNode(path);
 }
 
@@ -58,10 +70,4 @@ export async function updateNodeStatus(root: string, id: string, status: LogicNo
   const node = (await loadNodes(root)).find(n => n.id === id);
   if (!node) throw new Error(`Unknown node: ${id}`);
   return saveNode(root, { ...node, status });
-}
-
-export async function loadEditableRules(root: string) {
-  const published = await loadNodes(root);
-  const drafts = await loadNodes(root, 'drafts');
-  return [...new Map([...published, ...drafts].map(node => [node.id, node])).values()];
 }

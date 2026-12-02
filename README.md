@@ -24,7 +24,7 @@ node packages/web/dist/cli.js --root examples/LogicIndexEngine
 node packages/mcp-server/dist/cli.js --root examples/LogicIndexEngine
 ```
 
-Web 和 MCP 必须指向同一个规则包，默认共用规则包内的 `.logic-index/index.sqlite`。自定义 `--db` 时，两端使用同一个路径。Web 显示发布或停用成功后，运行中的 MCP 在下一次请求即可读到更新。直接编辑 YAML/Markdown 后，在 Web 管理台重建索引，或运行：
+Web 和 MCP 使用同一个规则包目录，默认共用该目录下的 `.logic-index/index.sqlite`。自定义 `--db` 时，两端使用同一个路径。SQLite 保存规则、待审修订和层配置，同时提供索引。Web 返回发布或停用成功后，运行中的 MCP 下一次查询即可看到更新。需要重建索引时，从现有 SQLite 规则重建：
 
 ```bash
 node packages/miner/dist/cli.js build --root examples/LogicIndexEngine
@@ -33,7 +33,19 @@ node packages/miner/dist/cli.js build --root examples/LogicIndexEngine
 ## 规则维护
 
 - Web 文档提取和 CLI Miner 默认生成待审卡片。逻辑层配置 `require_review: false` 时，校验通过的 Miner 规则自动发布。
-- 已生效规则的待审修订保存在 `drafts/<layer>/<id>.md`，当前发布版保留在 `nodes/`，直到修订审核发布。
-- Agent 使用 `list_layers`、`get_manifest`、`search_rules`、`get_rules` 读取已生效规则。启用规则包顶层的 `allow_draft_write: true` 后，Agent 可用 `propose_rule` 提议待审草稿。
+- 待审修订与当前发布版分别保存在数据库里，直到修订审核发布。
+- Agent 使用 `list_layers`、`get_manifest`、`search_rules`、`get_rules` 读取已生效规则。在 Web 的逻辑层配置中启用 `allow_draft_write: true` 后，Agent 可用 `propose_rule` 提议待审草稿。
+
+## 导入、导出与升级
+
+在 Web 的「规则导入与导出」页面上传结构化 Markdown 或 ZIP、下载整个规则包。在规则详情中可以下载单条 Markdown。结构化导入保留规则 ID，并采用目标层的审核策略。命令行也支持相同格式：
+
+```bash
+node packages/miner/dist/cli.js rules:export --root examples/LogicIndexEngine --out rules.zip
+node packages/miner/dist/cli.js rules:export --root examples/LogicIndexEngine --id NODE-001 --out NODE-001.md
+node packages/miner/dist/cli.js rules:import --root ./new-workspace --file rules.zip
+```
+
+升级旧工作区时，停止旧版 Web 和 MCP，保留原规则目录及配置，启动新版即可一次性迁移规则和待审修订。导入 ZIP 用于跨环境交换规则。需要保留当前审核状态和待审修订时，备份并恢复 SQLite；上传原件、画像文件和模型配置另行备份。
 
 示例规则包位于 [examples/LogicIndexEngine](./examples/LogicIndexEngine)。CLI 提取参数见 [Miner 文档](./packages/miner/README.md)。

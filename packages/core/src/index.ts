@@ -8,3 +8,4 @@ export * from './store.js';
 export * from './engine.js';
 export * from './workspace.js';
 export * from './sanitizer.js';
+export * from './exchange.js';
