@@ -10,7 +10,7 @@ test('web admin integration',async()=>{
  const server=await createWebAdminServer({rootDir:root,port:0});const address=server.address();assert(address&&typeof address!=='string');const base=`http://127.0.0.1:${address.port}`;
  const request=async(path:string,method='GET',data?:unknown,status=200)=>{const r=await fetch(base+'/api'+path,{method,...(data instanceof FormData?{body:data}:data===undefined?{}:{headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})});const v:any=await r.json();assert.equal(r.status,status,JSON.stringify(v));return v;};
  try{
- const page=await fetch(base);assert.equal(page.status,200);assert.match(await page.text(),/Logic Index/);
+ const page=await fetch(base);assert.equal(page.status,200);assert.match(await page.text(),/LogicIndexEngine/);
  assert.equal((await fetch(base+'/app.js')).status,200);assert.equal((await fetch(base+'/%2e%2e%2fpackage.json')).status,404);
  const layers=await request('/config/layers');assert.deepEqual(await request('/nodes'),[]);
  const {loadLayersConfig}=await import('@logic-index/core');await request('/config/layers','PUT',{...layers,layers:(await loadLayersConfig(root)).layers});
