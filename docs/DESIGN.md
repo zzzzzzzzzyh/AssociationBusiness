@@ -17,7 +17,7 @@
 1. **统一属性模型，不区分调用端**：不再割裂“研发侧”与“自然语言侧”。`tags`、`code_paths`、`context_match`、`layer` 均是规则节点的属性——通过代码逆向提取的规则天然带有 `code_paths` 与 `tags`，通过政策/文档提取或手工编写的规则带有 `tags` 与 `citation`。查询时传入什么条件，就按什么维度联合过滤与召回。
 2. **MCP 纯知识供给（Pure Context Provider）**：MCP Server 仅提供“查层配置、看全局目录、按条件搜规则、按 ID 取全文”等原子工具，不绑定特定 Prompt、话术模板或审批流程。
 3. **多层可插拔与冲突透明**：每层独立声明干预定位（`ADVISORY` / `GUIDANCE` / `BASELINE`）与优先级（`priority`）。遇到跨层或显式冲突时，引擎完整返回冲突双方、优先级与预设替代方案，由外部 Agent 或人自行裁决，不做静默覆盖。
-4. **按场景精准过滤 + 零配置降级**：支持按上下文画像严格裁剪适用规则；未配置任何大模型 Key 时，仍可通过 `Manifest` + 属性倒排 + `SQLite FTS5`（BM25）+ 图谱 1 跳正常检索。
+4. **按场景精准过滤 + 零配置降级**：支持按规则自身的适用条件过滤；未配置任何大模型 Key 时，仍可通过 `Manifest` + 属性倒排 + `SQLite FTS5`（BM25）+ 图谱 1 跳正常检索。
 
 ---
 
@@ -27,7 +27,7 @@
 | :--- | :--- | :--- |
 | **Logic Layer（逻辑层）** | 规则的逻辑分组单元，定义层优先级、干预定位（`ADVISORY`/`GUIDANCE`/`BASELINE`）及扩展校验规则 | `L1: 政策规范参考层 (ADVISORY)`<br>`L2: 平台业务基线层 (BASELINE)` |
 | **Logic Node（原子节点）** | 最小可检索、可引用的规则单元，存于 SQLite，可交换为 `YAML Frontmatter + Markdown` | 一条政策条款、一个状态机约束、一条通用交互风格契约 |
-| **Rule Attributes（规则属性）** | 用于多维精准定位的元数据属性，统一挂载在节点上 | `tags`（业务标签）、`code_paths`（可选，代码提取规则自带的来源目录 Glob）、`context_match`（场景画像） |
+| **Rule Attributes（规则属性）** | 用于多维精准定位的元数据属性，统一挂载在节点上 | `tags`（业务标签）、`code_paths`（可选，代码提取规则自带的来源目录 Glob）、`context_match`（适用条件） |
 | **Relation Edge（关系边）** | 节点间的语义依赖或互斥关系，用于 1 跳补全与冲突提示 | `DEPENDS_ON`, `CONFLICTS_WITH`, `GOVERNED_BY` |
 
 ---
@@ -44,13 +44,13 @@
 * **M2.3 统一混合检索引擎**：同一条查询管线支持任意组合传入 `query`（自然语言）、`tags`、`code_paths`、`layers`、`context`、`status`，并内置全量检索 + 1 跳图谱补全。
 
 ### M3：上下文过滤（Context Filtering）
-* **M3.1 上下文画像严格匹配**：支持在查询时传入任意键值对画像（如 `{ "region": "local", "org_type": "行业协会" }`）。规则声明了画像维度但查询未传或不命中时剔除；规则 `context_match` 为空才视为全局适用。
+* **M3.1 规则适用条件**：规则可用 `context_match` 声明适用条件。调用方通过查询参数 `context` 提供已知的业务条件，例如 `{ "expense_type": "travel" }`。规则声明的每个条件都必须匹配，留空时全局适用。
 
 ### M4：纯知识供给与受控提议 MCP Server（`packages/mcp-server`）
 对外暴露 **4 个只读检索工具 + 1 个受控草稿提议工具**，不做业务推理与建议生成：
-* `list_layers`：返回当前工程启用的逻辑层配置、优先级及可用标签/画像词典。
+* `list_layers`：返回当前工程启用的逻辑层配置、优先级及生效规则使用的标签和适用条件字段。
 * `get_manifest`：返回轻量全局索引清单，供接入方 Agent 自行浏览筛选目标规则 ID。
-* `search_rules`：**统一检索入口**，接收 `{ query?, tags?, code_paths?, layers?, context?, limit? }`，执行画像过滤、多路召回、1 跳图谱展开，并返回完整规则卡片及冲突提示。
+* `search_rules`：**统一检索入口**，接收 `{ query?, tags?, code_paths?, layers?, context?, limit? }`，执行适用条件过滤、多路召回、1 跳图谱展开，并返回完整规则卡片及冲突提示。
 * `get_rules`：按 `node_ids[]` 精确拉取完整卡片全文及 1 跳关联节点。
 * `propose_rule`：**受控写（默认受 `allow_draft_write` 开关控制）**，允许外部 Agent 在对话或编码现场提交新规则或修订建议；入口强制过 Schema 与技术词 Sanitizer 校验，且**强制锁定 `status: DRAFT`**（不覆写现有 `ACTIVE` 版本），统一进入 Web 管理台待人工审核发布。
 
@@ -59,7 +59,7 @@
 * **M5.2 文档拆卡提取（`mine:doc`）**：对外部政策/规范文档（PDF/Word/MD）按条款结构切分，批量抽取约束并回溯截取引文 `citation.quote`，按目标层的审核策略保存卡片。
 
 ### M6：Web 后台管理工作台（Admin Web UI）
-* **M6.1 系统与层配置管理**：在管理台调整数据库中的逻辑层配置（增删逻辑层、权重优先级、模式与校验开关）、上下文画像字典及模型接入配置（OpenAI 兼容接口，支持零配置降级）。
+* **M6.1 系统与层配置管理**：在管理台调整数据库中的逻辑层配置（增删逻辑层、权重优先级、模式与校验开关）及模型接入配置（OpenAI 兼容接口，支持零配置降级）。
 * **M6.2 文档上传与 Miner 触发**：支持在 Web 端上传政策/规范文档（PDF、Word、Markdown 等）并触发 `mine:doc` 拆卡流水线，查看每张卡的提取与发布状态，并审核待发布的草稿。
 * **M6.3 规则卡全生命周期管理**：支持原子节点的在线新建、编辑、删除、`DRAFT → ACTIVE` 审核发布、状态上下线（`ACTIVE` / `DEPRECATED`）、关联关系维护；规则列表支持按状态、逻辑层、标签和关键字筛选，在侧边表单保存并发布或停用。
 * **M6.4 索引维护**：支持从 SQLite 中的规则重建全文、标签和关系索引，查看校验结果及测试查询。
@@ -92,7 +92,6 @@ LogicIndexEngine/                   # 通用开源工程根目录
 ├── examples/                       # 开箱即用的多领域规则包示例
 │   └── LogicIndexEngine/           # 【领域实例】“政策规范 + 业务基线”双层规则包示例
 │       ├── layers.config.yaml      # 示例层定义，供 Web 配置时参考
-│       ├── contexts/               # 上下文画像字典样例
 │       └── nodes/                  # 结构化 Markdown 示例，通过导入录入
 │           ├── policy-advisory/    # L1：政策规范层（ADVISORY模式）
 │           └── business-baseline/  # L2：业务基线与风格层（BASELINE模式）
@@ -103,7 +102,7 @@ LogicIndexEngine/                   # 通用开源工程根目录
 ### 4.3 索引存储选型与统一混合检索机制
 
 #### A. 零部署嵌入式存储引擎（`IndexStore` 抽象）
-**规则和逻辑层配置以规则包目录下的 `.logic-index/index.sqlite` 为唯一数据源。** Web、MCP 和 CLI 对同一规则包指向同一数据库。源文档上传、画像样例和模型接入配置仍可独立保存在文件中。
+**规则和逻辑层配置以规则包目录下的 `.logic-index/index.sqlite` 为唯一数据源。** Web、MCP 和 CLI 对同一规则包指向同一数据库。源文档上传和模型接入配置仍可独立保存在文件中。
 
 | 存储对象 | 职责 |
 | --- | --- |
@@ -118,7 +117,7 @@ LogicIndexEngine/                   # 通用开源工程根目录
 #### B. 统一四步检索漏斗与零配置降级策略
 * **统一模型接口与零配置降级**：语义向量化与 `miner` 蒸馏统一对接 **OpenAI 兼容接口**（可配置 `BASE_URL` / `API_KEY` / `MODEL`）。
   * **无模型 Key 降级**：在未配置任何模型 Key 时，引擎仍可通过 **`code_paths` / `tags` 属性精确匹配 + `SQLite FTS5`（BM25）+ 图谱 1 跳** 正常工作；若通过 MCP 接入外部 Agent，宿主 Agent 的大模型本身也可直接调用 `get_manifest` 浏览清单并点选 `node_ids`。
-1. **硬过滤与必读保底**：按 `status=ACTIVE` 与 `context_match`（画像）**严格匹配**过滤（规则声明了画像维度但查询未传或不命中则剔除，规则 `context_match` 为空才全局适用），仅在通过上述过滤的节点中补入带 `global_style` 标签的必读规则。
+1. **硬过滤与必读保底**：按 `status=ACTIVE` 与 `context_match`（适用条件）**严格匹配**过滤（规则声明了条件但查询未传或不匹配则剔除，规则 `context_match` 为空才全局适用），仅在通过上述过滤的节点中补入带 `global_style` 标签的必读规则。
 2. **多维统一召回（不区分调用端）**：
    * **结构化属性路（精确）**：若传入 `code_paths`，做 Glob/前缀匹配命中带有对应 `code_paths` 属性的节点；若传入 `tags`，做倒排匹配（业务侧未传或仅传部分 `tags` 时按宽松放行，避免漏掉规则）；
    * **自然语言路（当传入 `query` 时并发激活）**：
@@ -193,7 +192,7 @@ tags: ["billing", "invoice"]        # 业务标签（global_style 表示全局�
 code_paths:                         # 可选属性：从代码提取的规则自动携带，纯业务/政策规则可留空
   - "src/modules/billing/**"
 
-context_match:                      # 上下文画像过滤条件（为空表示全局适用）
+context_match:                      # 规则适用条件（为空表示全局适用）
   scope: ["general"]
 
 invariants:                         # 核心业务不变量与边界约束
@@ -228,14 +227,14 @@ relations:
 
 | Tool 名称 | 权限 | 输入参数 | 返回内容与职责 |
 | :--- | :--- | :--- | :--- |
-| `list_layers` | 只读 | 无 | 返回数据库中的层配置（含 `priority`、`mode`）、可用 `tags` 词典及 `context` 画像字段定义 |
+| `list_layers` | 只读 | 无 | 返回数据库中的层配置（含 `priority`、`mode`）、生效规则使用的 `tags` 和 `context_fields` |
 | `get_manifest` | 只读 | `layers?`, `status?`（仅接受 `ACTIVE`） | 返回已生效规则的轻量目录清单（`id`、`layer`、`title`、`tags`、`code_paths`、`summary`），供接入方大模型自行点选 |
 | `search_rules` | 只读 | `query?`, `tags?`, `code_paths?`, `layers?`, `context?`, `limit?` | 统一多维检索入口，返回按相关性/层级排序的完整规则节点、1 跳关联节点与冲突说明 |
 | `get_rules` | 只读 | `ids[]`, `include_neighbors?` | 按节点 ID 精确读取完整卡片内容及关联图谱节点 |
 | `propose_rule` | 受控写 | `layer`, `title`, `tags`, `code_paths?`, `context_match?`, `invariants`, `alternatives?`, `citation?`, `relations?`, `body`, `target_rule_id?` | 经 Schema 与技术词 Sanitizer 校验后，**强制写入 `status: DRAFT`**（修订已有规则时生成待审草案不覆写现网），供 Web 后台人工审核发布 |
 
 ### 6.2 外部 Agent 典型消费与沉淀方式（由接入方自行实现）
-* **接入需求设计 / 产品 Agent**：产品 Agent 在评估新需求时，将需求文本与客户画像传给 `search_rules({ query, context })`（或先读 `get_manifest`），拿到 `ADVISORY` 条款原文、`alternatives` 与 `BASELINE` 风格契约后，**由产品 Agent 自己生成合规评估意见、客户沟通话术与 PRD 草案**；定稿新规则后可直接调用 `propose_rule` 沉淀为 `DRAFT`。
+* **接入需求设计 / 产品 Agent**：产品 Agent 在评估新需求时，将需求文本与已知的业务条件传给 `search_rules({ query, context })`（或先读 `get_manifest`），拿到 `ADVISORY` 条款原文、`alternatives` 与 `BASELINE` 风格契约后，**由产品 Agent 自己生成合规评估意见、客户沟通话术与 PRD 草案**；定稿新规则后可直接调用 `propose_rule` 沉淀为 `DRAFT`。
 * **接入研发 / 代码审查 Agent（如 Cursor / CI Review Bot）**：研发 Agent 在改代码或审 PR 时，把正在修改的文件路径和变更意图传给 `search_rules({ code_paths, query })`，拿到相关 `invariants` 与 `global_style` 后，**由研发 Agent 自己比对 Code Diff 找出逻辑缺陷或生成单元测试**；亦可直接提炼任意语言代码中的业务规则并通过 `propose_rule` 推入 `DRAFT` 待审队列。
 
 ---
@@ -298,7 +297,7 @@ npx logic-index mine:doc --file ./policies/regulation.pdf --layer policy-advisor
 | 导出规则包 | 生成 ZIP，包含版本标记 `manifest.json`、`layers.config.yaml` 和 `rules/<layer>/<id>.md`。每条 ID 导出一个版本，优先使用当前生效或停用版，只有草稿时导出草稿 |
 | 导入 Markdown / ZIP | 解析原始字段，批量校验 ID、层、引用和关系。保留原 ID，按目标层审核策略入库。ZIP 可补齐缺失的层，新增层默认需要审核。同名层配置和目标系统的 Agent 写入开关沿用目标配置 |
 | 同 ID 再导入 | 内容相同则跳过。内容变更按目标层审核策略形成修订或发布。若已有生效或停用版且存在不同的待审修订，整批拒绝，保留待审修订 |
-| 完整环境搬迁 | 使用 SQLite 的一致性备份恢复规则状态、当前版本和待审修订。原始上传、模型配置和画像文件按需另行备份 |
+| 完整环境搬迁 | 使用 SQLite 的一致性备份恢复规则状态、当前版本和待审修订。原始上传和模型配置按需另行备份 |
 
 结构化导入直接解析文件，避免触发文档拆卡及模型请求。允许直接发布的导入规则会立即加入关键词、标签和关系索引。启用向量时，可通过重建索引补齐向量。Web 提供 **规则导入与导出** 页面、规则详情中的 Markdown 下载，以及 `POST /api/rules/import?filename=...`（请求体为文件字节）、`GET /api/rules/export`（ZIP）、`GET /api/rules/export/<id>`（Markdown）。CLI 提供 `rules:import --file` 和 `rules:export --out [--id]`。
 

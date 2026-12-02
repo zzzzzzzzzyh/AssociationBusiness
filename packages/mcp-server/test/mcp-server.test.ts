@@ -21,7 +21,9 @@ async function seedExample(rootDir: string, dbPath?: string) {
     const workspace = new RuleWorkspace(engine);
     await workspace.configure(await loadLayersConfig(example));
     const rules = await loadNodes(example);
-    await workspace.importStructured(rules);
+    await workspace.importStructured(rules.map(rule => rule.status === 'DRAFT'
+      ? { ...rule, context_match: { ...rule.context_match, draft_only: ['example'] } }
+      : rule));
     for (const rule of rules) {
       if (rule.status === 'ACTIVE') await workspace.setStatus(rule.id, 'ACTIVE');
     }
@@ -79,7 +81,7 @@ test('manifest, layers, direct reads and strict search expose active rules', asy
   const definitions = await call<{ layers: LayerConfig[]; tags: string[]; context_fields: string[] }>('list_layers');
   assert.deepEqual(definitions.layers.map(layer => layer.id), ['business-baseline', 'policy-advisory']);
   assert.ok(definitions.layers.every(layer => layer.require_review));
-  assert.ok(definitions.context_fields.includes('scope'));
+  assert.deepEqual(definitions.context_fields, ['scope']);
   assert.deepEqual((await call<{ layers: LayerConfig[] }>('list_layers', { audience: 'dev' })).layers.map(l => l.id), ['business-baseline']);
 
   const manifest = await call<ManifestEntry[]>('get_manifest', { status: 'ACTIVE' });

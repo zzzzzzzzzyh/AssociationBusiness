@@ -5,7 +5,7 @@ import {resolve, extname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
-import {LogicIndexEngine, SqliteIndexStore, decodeRuleExchange, encodeRulePack, ruleMarkdown, loadContextProfiles, saveContextProfile, loadModelConfig, saveModelConfig, RuleWorkspace, RuleWorkspaceError, indexPath, LayersConfigFileSchema, LogicNodeFrontmatterSchema, ContextProfileSchema, ModelConfigSchema, ContextSchema, SafeIdSchema} from '@logic-index/core';
+import {LogicIndexEngine, SqliteIndexStore, decodeRuleExchange, encodeRulePack, ruleMarkdown, loadModelConfig, saveModelConfig, RuleWorkspace, RuleWorkspaceError, indexPath, LayersConfigFileSchema, LogicNodeFrontmatterSchema, ModelConfigSchema, ContextSchema, SafeIdSchema} from '@logic-index/core';
 import {mineDocument} from '@logic-index/miner';
 export interface WebAdminOptions {rootDir:string; dbPath?:string; host?:string; port?:number}
 class HttpError extends Error {constructor(readonly status:number,message:string){super(message);}}
@@ -34,7 +34,6 @@ export async function createWebAdminServer(options:WebAdminOptions){
  if(path==='/api/lint'&&method==='GET')return send(200,workspace.lint());
  if(path==='/api/index/rebuild'&&method==='POST'){const result=await rebuild();return send(result.rebuilt?200:400,result.rebuilt?result:{...result,error:result.error??'Knowledge base validation failed'});}
  if(path==='/api/config/layers'){if(method==='GET')return send(200,workspace.getConfig());if(method==='PUT'){const v=LayersConfigFileSchema.parse(await input());await workspace.configure(v);return send(200,v);}}
- if(path==='/api/config/contexts'){if(method==='GET')return send(200,await loadContextProfiles(root));if(method==='POST'){const v=ContextProfileSchema.parse(await input());SafeIdSchema.parse(v.name);await saveContextProfile(root,v);return send(201,v);}}
  if(path==='/api/config/model'){const old=await loadModelConfig(root);if(method==='GET')return send(200,{...old,apiKey:old.apiKey?MASK:''});if(method==='PUT'){const data=z.record(z.string(),z.unknown()).parse(await input());const v=ModelConfigSchema.parse({...old,...data,apiKey:data.apiKey===undefined||data.apiKey===MASK?old.apiKey:data.apiKey});await saveModelConfig(root,v);return send(200,{...v,apiKey:v.apiKey?MASK:''});}}
  if(path==='/api/nodes'&&method==='GET'){let all=await nodes();for(const key of ['layer','status','tag','q']){const value=url.searchParams.get(key);if(value)all=all.filter(n=>key==='tag'?n.tags.includes(value):key==='q'?JSON.stringify(n).toLowerCase().includes(value.toLowerCase()):n[key as 'layer'|'status']===value);}return send(200,all);}
  if(path==='/api/nodes'&&method==='POST'){const data=await input(),v=LogicNodeFrontmatterSchema.extend({body:z.string()}).parse(data);if((await nodes()).some(n=>n.id===v.id))throw new HttpError(409,'Node ID already exists');return send(201,await workspace.save(v,true));}

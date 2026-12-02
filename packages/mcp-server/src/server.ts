@@ -2,7 +2,7 @@ import { resolve } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { ContextSchema, LogicIndexEngine, LogicNodeFrontmatterSchema, RuleWorkspace, SafeIdSchema, SqliteIndexStore, indexPath, loadContextProfiles, sanitizeBusinessText, type LogicNode, type QueryResult } from '@logic-index/core';
+import { ContextSchema, LogicIndexEngine, LogicNodeFrontmatterSchema, RuleWorkspace, SafeIdSchema, SqliteIndexStore, indexPath, sanitizeBusinessText, type LogicNode, type QueryResult } from '@logic-index/core';
 
 export interface LogicIndexMcpServerOptions {
   rootDir: string;
@@ -49,13 +49,14 @@ export async function createLogicIndexMcpServer(options: LogicIndexMcpServerOpti
     });
 
     server.registerTool('list_layers', {
-      description: 'List layer definitions, published tags and configured context fields.',
+      description: 'List layer definitions, published tags and applicability fields from published rules.',
       inputSchema: { audience: z.enum(['business', 'dev']).optional() }, annotations: readOnly,
     }, async ({ audience }) => {
       const definitions = (await engine.listLayers()).filter(layer => !audience || layer.audience.includes(audience));
-      const tags = [...new Set(engine.getPublishedManifest(definitions.map(layer => layer.id)).flatMap(node => node.tags))].sort();
-      const profiles = await loadContextProfiles(rootDir);
-      const contextFields = [...new Set(profiles.flatMap(profile => Object.keys(profile.profile)))].sort();
+      const layerIds = new Set(definitions.map(layer => layer.id));
+      const published = engine.store.getNodes().filter(node => node.status === 'ACTIVE' && layerIds.has(node.layer));
+      const tags = [...new Set(published.flatMap(node => node.tags))].sort();
+      const contextFields = [...new Set(published.flatMap(node => Object.keys(node.context_match)))].sort();
       return result({ layers: definitions, tags, context_fields: contextFields }, 'layers');
     });
 

@@ -47,6 +47,6 @@ node packages/miner/dist/cli.js rules:export --root examples/LogicIndexEngine --
 node packages/miner/dist/cli.js rules:import --root ./new-workspace --file rules.zip
 ```
 
-新数据库只创建默认的 `business-baseline` 层，规则列表从空开始。示例 Markdown 可用上面的命令显式导入，导入其他逻辑层的 Markdown 前先在 Web 中配置对应层。导入 ZIP 可以同时添加缺失的层。需要保留当前审核状态和待审修订时，备份并恢复 SQLite；上传原件、画像文件和模型配置另行备份。
+新数据库只创建默认的 `business-baseline` 层，规则列表从空开始。示例 Markdown 可用上面的命令显式导入，导入其他逻辑层的 Markdown 前先在 Web 中配置对应层。导入 ZIP 可以同时添加缺失的层。需要保留当前审核状态和待审修订时，备份并恢复 SQLite；上传原件和模型配置另行备份。
 
 示例规则包位于 [examples/LogicIndexEngine](./examples/LogicIndexEngine)。CLI 提取参数见 [Miner 文档](./packages/miner/README.md)。

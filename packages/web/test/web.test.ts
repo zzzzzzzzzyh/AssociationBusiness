@@ -16,7 +16,7 @@ test('web admin integration',async()=>{
  const {loadLayersConfig}=await import('@logic-index/core');await request('/config/layers','PUT',{...layers,layers:(await loadLayersConfig(root)).layers});
  await request('/config/model','PUT',{apiKey:'secret',enabled:false});assert.equal((await request('/config/model')).apiKey,'********');await request('/config/model','PUT',{chatModel:'test'});await request('/config/model','PUT',{apiKey:'********'});
  const {loadModelConfig}=await import('@logic-index/core');assert.equal((await loadModelConfig(root)).apiKey,'secret');
- await request('/config/contexts','POST',{name:'web-test',profile:{region:'local'}},201);assert((await request('/config/contexts')).some((p:{name:string})=>p.name==='web-test'));
+ await request('/config/contexts','GET',undefined,404);
  const node={id:'WEB-TEST',layer:'business-baseline',title:'测试规则',status:'DRAFT',level:'INVARIANT',tags:['web_test'],body:'业务规则正文',invariants:['应保持一致']};await request('/nodes','POST',node,201);await request('/nodes','POST',node,409);
  await request('/nodes/WEB-TEST','PUT',{title:'修改后的规则',body:'更新内容'});assert.equal((await request('/nodes/WEB-TEST')).title,'修改后的规则');assert.equal((await request('/nodes?status=DRAFT&tag=web_test')).length,1);
  await request('/nodes/WEB-TEST/status','PATCH',{status:'ACTIVE'});assert.equal((await request('/nodes/WEB-TEST')).status,'ACTIVE');
