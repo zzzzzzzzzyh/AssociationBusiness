@@ -44,7 +44,8 @@ export function parseRuleData(input: unknown): LogicNode {
 }
 
 export function parseRuleMarkdown(text: string): LogicNode {
-  const parsed = matter(text, { engines: { yaml: s => parse(s) } });
+  // gray-matter removes the LF before the closing delimiter, leaving a bare CR in CRLF files.
+  const parsed = matter(text, { engines: { yaml: s => parse(s + '\n') } });
   return parseRuleData({ ...parsed.data, body: parsed.content });
 }
 

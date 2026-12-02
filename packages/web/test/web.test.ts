@@ -92,7 +92,7 @@ test('structured Markdown and ZIP exchange preserve rule IDs and follow target r
  assert.equal((await target.json('/query', 'POST', { query: 'payment' })).nodes.length, 0);
  await target.json('/nodes/P-1/status', 'PATCH', { status: 'ACTIVE' });
  const changed = ruleMarkdown({ ...restored, status: 'ACTIVE', title: 'Changed', body: 'replacement' });
- assert.equal((await target.upload('P-1.md', changed)).revised, 1);
+ assert.equal((await target.upload('P-1.md', changed.replaceAll('\n', '\r\n'))).revised, 1);
  assert.equal((await target.upload('P-1.md', changed)).skipped, 1);
  assert.equal((await target.json('/query', 'POST', { query: 'payment' })).nodes[0].body, 'payment-original');
  await target.upload('bad.md', ruleMarkdown({ ...restored, id: 'BAD', relations: { depends_on: ['MISSING'], conflicts_with: [] } }), 400);
