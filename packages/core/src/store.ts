@@ -2,11 +2,10 @@
 import {mkdirSync} from 'node:fs';
 import {dirname,join} from 'node:path';
 import {loadNodes} from './loader.js';
-import {loadOverrides} from './overrides.js';
 import {loadModelConfig,writeData} from './config.js';
 import {lintKnowledgeBase} from './linter.js';
 import {EmbeddingClient,cosineSimilarity} from './embedding.js';
-import {ManifestEntrySchema,type LogicNode,type OverrideRecord,type ManifestEntry} from './types.js';
+import {ManifestEntrySchema,type LogicNode,type ManifestEntry} from './types.js';
 
 /** Han unigrams support single-character searches; bigrams improve phrase precision. */
 export function tokenizeSearch(text:string):string[]{const tokens:string[]=[];for(const part of text.toLowerCase().match(/[\p{Script=Han}]+|[\p{L}\p{N}_]+/gu)??[]){if(/\p{Script=Han}/u.test(part)){const chars=Array.from(part);tokens.push(...chars);for(let i=0;i<chars.length-1;i++)tokens.push(chars[i]+chars[i+1]);}else tokens.push(part);}return [...new Set(tokens)];}
@@ -15,9 +14,6 @@ export interface IndexStore {
  lookupTags(tags:string[]):string[];
  search(query:string):string[];
  vectorSearch(vector:Float32Array):string[];
- getOverrides():OverrideRecord[];
- putOverride(record:OverrideRecord):void;
- removeOverride(id:string):void;
  rebuildFromWorkspace(root:string):Promise<ManifestEntry[]>;
  close():void;
 }
@@ -27,25 +23,20 @@ export class SqliteIndexStore implements IndexStore {
  CREATE TABLE IF NOT EXISTS nodes(id TEXT PRIMARY KEY,data TEXT NOT NULL,embedding BLOB);
  CREATE TABLE IF NOT EXISTS tag_mappings(tag TEXT NOT NULL,node_id TEXT NOT NULL,PRIMARY KEY(tag,node_id));
  CREATE TABLE IF NOT EXISTS node_relations(source TEXT NOT NULL,target TEXT NOT NULL,type TEXT NOT NULL,PRIMARY KEY(source,target,type));
- CREATE TABLE IF NOT EXISTS overrides(id TEXT PRIMARY KEY,data TEXT NOT NULL);
  CREATE VIRTUAL TABLE IF NOT EXISTS nodes_fts USING fts5(id UNINDEXED,content);
  `);}
  getNodes(){return this.db.prepare('SELECT data FROM nodes ORDER BY id').all().map(r=>JSON.parse(r.data as string) as LogicNode);}
- getOverrides(){return this.db.prepare('SELECT data FROM overrides ORDER BY id').all().map(r=>JSON.parse(r.data as string) as OverrideRecord);}
- putOverride(r:OverrideRecord){this.db.prepare('INSERT OR REPLACE INTO overrides VALUES(?,?)').run(r.id,JSON.stringify(r));}
- removeOverride(id:string){this.db.prepare('DELETE FROM overrides WHERE id=?').run(id);}
  lookupTags(tags:string[]){if(!tags.length)return [];return this.db.prepare(`SELECT DISTINCT node_id FROM tag_mappings WHERE tag IN (${tags.map(()=>'?').join(',')}) ORDER BY node_id`).all(...tags).map(r=>r.node_id as string);}
  search(query:string){const tokens=tokenizeSearch(query);if(!tokens.length)return [];return this.db.prepare('SELECT id FROM nodes_fts WHERE nodes_fts MATCH ? ORDER BY bm25(nodes_fts),id').all(tokens.map(t=>'"'+t+'"').join(' OR ')).map(r=>r.id as string);}
  vectorSearch(vector:Float32Array){return this.db.prepare('SELECT id,embedding FROM nodes WHERE embedding IS NOT NULL').all().map(r=>{const blob=r.embedding as Uint8Array;const v=new Float32Array(Uint8Array.from(blob).buffer);return {id:r.id as string,score:v.length===vector.length?cosineSimilarity(vector,v):-1};}).sort((a,b)=>b.score-a.score||a.id.localeCompare(b.id)).map(r=>r.id);}
  async rebuildFromWorkspace(root:string){
   const lint=await lintKnowledgeBase(root);if(!lint.valid)throw new Error('Knowledge base validation failed: '+lint.errors.map(e=>e.message).join('; '));
-  const nodes=await loadNodes(root),overrides=await loadOverrides(root),client=new EmbeddingClient(await loadModelConfig(root));
+  const nodes=await loadNodes(root),client=new EmbeddingClient(await loadModelConfig(root));
   const vectors=await Promise.all(nodes.map(n=>client.embed(n.title+'\n'+n.body)));
   const manifest=nodes.map(n=>ManifestEntrySchema.parse(n));
   this.db.exec('BEGIN');
-  try{this.db.exec('DELETE FROM nodes; DELETE FROM tag_mappings; DELETE FROM node_relations; DELETE FROM overrides; DELETE FROM nodes_fts;');
+  try{this.db.exec('DELETE FROM nodes; DELETE FROM tag_mappings; DELETE FROM node_relations; DELETE FROM nodes_fts;');
    nodes.forEach((n,i)=>{const v=vectors[i];this.db.prepare('INSERT INTO nodes VALUES(?,?,?)').run(n.id,JSON.stringify(n),v?Buffer.from(v.buffer,v.byteOffset,v.byteLength):null);this.db.prepare('INSERT INTO nodes_fts VALUES(?,?)').run(n.id,tokenizeSearch([n.title,n.body,...n.tags,...n.invariants].join(' ')).join(' '));for(const tag of new Set(n.tags))this.db.prepare('INSERT INTO tag_mappings VALUES(?,?)').run(tag,n.id);for(const type of ['depends_on','conflicts_with'] as const)for(const target of new Set(n.relations[type]))this.db.prepare('INSERT INTO node_relations VALUES(?,?,?)').run(n.id,target,type);});
-   for(const o of overrides)this.putOverride(o);
    this.db.exec('COMMIT');
   }catch(e){this.db.exec('ROLLBACK');throw e;}
   await writeData(join(root,'generated','manifest.json'),JSON.stringify(manifest,null,2)+'\n');return manifest;

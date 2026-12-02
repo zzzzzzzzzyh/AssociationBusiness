@@ -1,6 +1,6 @@
 ﻿# @logic-index/core
 
-TypeScript ESM knowledge-base loading, validation, retrieval and override persistence.
+TypeScript ESM knowledge-base loading, validation, and retrieval.
 Uses Node's built-in `node:sqlite`; no native addons or C++ toolchain are needed.
 
 ```ts
@@ -33,11 +33,7 @@ conflicts expand in both directions. Deprecated nodes are never returned, and dr
 require `includeDrafts: true`. Larger layer priorities take precedence in conflict
 suggestions; both cards and full layer configurations remain in the report.
 
-`lookupByTags()` returns active cards from explicitly opted-in layers. It returns
-an array of full cards with `overrides` and `isOverridden`. Global cards are included
-unless `includeGlobal: false`. Scoped overrides require matching context and, when
-specified on the record, an exact `refId`. Expired overrides never apply. Files in
-`overrides/` remain the source of truth and are imported on rebuild.
+`lookupByTags() returns full active cards from explicitly opted-in layers. Global cards are included unless includeGlobal is false.
 
 Optional `logic-index.config.json` accepts `{ "model": { "enabled": true,
 "baseUrl": "https://provider.example/v1", "apiKey": "...",

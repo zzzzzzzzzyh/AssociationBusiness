@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { cp, mkdtemp, readFile, rm, writeFile, access } from 'node:fs/promises';
+import { cp, mkdtemp, rm, access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,7 +8,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import type { LayerConfig, ManifestEntry, NodeMatch, OverrideRecord, QueryResult } from '@logic-index/core';
+import type { LayerConfig, ManifestEntry, LogicNode, QueryResult } from '@logic-index/core';
+import { updateNodeStatus } from '@logic-index/core';
 import { createLogicIndexMcpServer } from '../src/index.js';
 
 const example = fileURLToPath(new URL('../../../../examples/association-business/', import.meta.url));
@@ -16,6 +17,8 @@ async function setup(t: TestContext, dbPath: string | undefined = ':memory:') {
   const rootDir = await mkdtemp(join(tmpdir(), 'logic-index-mcp-'));
 
   await cp(example, rootDir, { recursive: true });
+  await updateNodeStatus(rootDir, 'NODE-001', 'ACTIVE');
+  await updateNodeStatus(rootDir, 'POL-001', 'DRAFT');
   const server = await createLogicIndexMcpServer({ rootDir, dbPath });
 
   const client = new Client({ name: 'integration-test', version: '1.0.0' });
@@ -42,10 +45,10 @@ async function setup(t: TestContext, dbPath: string | undefined = ':memory:') {
   return { rootDir, server, client, call };
 }
 
-test('advertises six tools with input schemas', async t => {
+test('advertises five tools with input schemas', async t => {
   const { client } = await setup(t);
   const { tools } = await client.listTools();
-  assert.deepEqual(tools.map(tool => tool.name).sort(), ['get_index_manifest', 'list_layers', 'lookup_by_tags', 'query_nodes_with_context', 'rebuild_index', 'register_override']);
+  assert.deepEqual(tools.map(tool => tool.name).sort(), ['get_index_manifest', 'list_layers', 'lookup_by_tags', 'query_nodes_with_context', 'rebuild_index']);
   for (const tool of tools) {
     assert.equal(tool.inputSchema.type, 'object');
     assert.ok(tool.description);
@@ -75,45 +78,28 @@ test('queries full cards with strict context filtering', async t => {
   const { call } = await setup(t);
   for (const context of [undefined, {}, { scope: 'other' }]) {
     const result = await call<QueryResult>('query_nodes_with_context', { tags: ['billing'], ...(context ? { context } : {}) });
-    assert.deepEqual(result, { nodes: [], conflicts: [], overrides: [] });
+    assert.deepEqual(result, { nodes: [], conflicts: [] });
   }
   const result = await call<QueryResult>('query_nodes_with_context', { query: 'invoice', tags: ['billing'], context: { scope: ['general'] }, limit: 1 });
   assert.deepEqual(result.nodes.map(node => node.id), ['NODE-001']);
   assert.ok(result.nodes[0].body.length);
-  assert.equal(result.nodes[0].isOverridden, false);
   assert.deepEqual(result.conflicts, []);
-  assert.deepEqual(result.overrides, []);
   assert.equal((await call<QueryResult>('query_nodes_with_context', { context: { scope: 'general' }, limit: 0 })).nodes.length, 0);
 });
 
-test('tag lookup restricts layers and attaches only matching overrides, persisted across rebuilds', async t => {
-  const { call, rootDir } = await setup(t);
-  const args = { tags: ['billing'], context: { scope: 'general' }, refId: 'REQ-1' };
+test('tag lookup restricts layers and respects context', async t => {
+  const { call } = await setup(t);
+  const context = { scope: 'general' };
   assert.deepEqual(await call('lookup_by_tags', { tags: ['billing'] }), []);
-  assert.deepEqual(await call('lookup_by_tags', { tags: ['governance'], context: args.context }), []);
-  assert.deepEqual(await call('lookup_by_tags', { tags: ['unknown'], context: args.context, includeGlobal: false }), []);
-  assert.equal((await call<NodeMatch[]>('lookup_by_tags', args))[0].isOverridden, false);
-  const record = await call<OverrideRecord>('register_override', {
-    target_context: args.context, rule_id: 'NODE-001', reason: 'Approved pilot exception', approved_by: 'reviewer', ref_id: 'REQ-1',
-  });
-  assert.ok(record.id);
-  assert.ok(Number.isFinite(Date.parse(record.created_at)));
-  assert.deepEqual(JSON.parse(await readFile(join(rootDir, 'overrides', `${record.id}.json`), 'utf8')), record);
-  await call('rebuild_index');
-  const nodes = await call<NodeMatch[]>('lookup_by_tags', args);
-  assert.equal(nodes[0].isOverridden, true);
-  assert.deepEqual(nodes[0].overrides, [record]);
-  assert.equal((await call<NodeMatch[]>('lookup_by_tags', { ...args, refId: 'REQ-2' }))[0].isOverridden, false);
-  assert.deepEqual((await call<QueryResult>('query_nodes_with_context', args)).overrides, [record]);
+  assert.deepEqual(await call('lookup_by_tags', { tags: ['governance'], context }), []);
+  assert.deepEqual(await call('lookup_by_tags', { tags: ['unknown'], context, includeGlobal: false }), []);
+  assert.deepEqual((await call<LogicNode[]>('lookup_by_tags', { tags: ['billing'], context })).map(node => node.id), ['NODE-001']);
 });
 
-test('invalid arguments and unknown rules return tool errors without breaking the session', async t => {
+test('invalid arguments return tool errors without breaking the session', async t => {
   const { client, call } = await setup(t);
   for (const [name, args] of [
     ['lookup_by_tags', {}], ['query_nodes_with_context', { limit: -1 }],
-    ['register_override', { target_context: {}, rule_id: 'missing', reason: 'test', approved_by: 'reviewer' }],
-    ['register_override', { id: '../escape', target_context: {}, rule_id: 'NODE-001', reason: 'test', approved_by: 'reviewer' }],
-    ['register_override', { target_context: {}, rule_id: 'NODE-001', reason: 'test', approved_by: 'reviewer', expires_at: 'invalid' }],
   ] as const) {
     assert.equal((await client.callTool({ name, arguments: args })).isError, true);
   }
@@ -126,9 +112,7 @@ test('rebuild sees edits and the default database is created under rootDir', asy
   const persistent = await createLogicIndexMcpServer({ rootDir });
   await persistent.close();
   await access(join(rootDir, '.logic-index', 'index.sqlite'));
-  const path = join(rootDir, 'nodes', 'business-baseline', 'NODE-001.md');
-  const original = await readFile(path, 'utf8');
-  await writeFile(path, original.replace('status: "ACTIVE"', 'status: "DRAFT"'));
+  await updateNodeStatus(rootDir, 'NODE-001', 'DRAFT');
   await call('rebuild_index');
   assert.deepEqual(await call('lookup_by_tags', { tags: ['billing'], context: { scope: 'general' } }), []);
 });
@@ -147,7 +131,7 @@ test('CLI serves MCP over stdio and sends diagnostics to stderr', { timeout: 150
   const client = new Client({ name: 'stdio-test', version: '1.0.0' });
   try {
     await client.connect(transport);
-    assert.equal((await client.listTools()).tools.length, 6);
+    assert.equal((await client.listTools()).tools.length, 5);
     assert.match(diagnostics, /logic-index MCP server ready:/);
   } finally {
     await client.close();

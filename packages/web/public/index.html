@@ -1,1 +1,33 @@
-﻿<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Logic Index · 管理工作台</title><link rel="stylesheet" href="/styles.css"><script src="/app.js" defer></script></head><body><aside><div class="brand">◈ Logic Index</div><p>知识规则 · 管理工作台</p><nav><button data-tab="nodes">规则节点 / 草稿审核</button><button data-tab="miner">文档提取</button><button data-tab="config">层与模型配置</button><button data-tab="overrides">特例裁决</button><button data-tab="query">查询沙盒 / 校验</button></nav><small>Workspace Admin · M6</small></aside><main><header><span>LOGIC INDEX ENGINE</span><h1 id="title">规则节点 / 草稿审核</h1></header><div id="notice" role="status"></div><section id="view"></section></main></body></html>
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>规则工作台 · LogicIndexEngine</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="#nodes"><span class="brand-mark" aria-hidden="true">◇</span><span>LogicIndexEngine<small>业务规则工作台</small></span></a>
+    <nav aria-label="工作台导航">
+      <a href="#nodes" data-tab="nodes"><span aria-hidden="true">▤</span>规则库</a>
+      <a href="#miner" data-tab="miner"><span aria-hidden="true">↑</span>文档提取</a>
+      <a href="#query" data-tab="query"><span aria-hidden="true">⌕</span>检索与校验</a>
+      <a href="#config" data-tab="config"><span aria-hidden="true">⚙</span>工作区设置</a>
+    </nav>
+  </aside>
+  <main>
+    <header class="topbar"><span class="workspace-mark" aria-hidden="true">◈</span><span id="workspace">当前工作区</span></header>
+    <div class="content">
+      <header class="page-heading">
+        <div><h1 id="title"></h1><p id="description"></p></div>
+        <div id="actions" class="actions"></div>
+      </header>
+      <div id="notice" role="status" aria-live="polite" hidden></div>
+      <section id="view" aria-labelledby="title"></section>
+    </div>
+  </main>
+  <dialog id="drawer" aria-labelledby="drawer-title"></dialog>
+</body>
+</html>

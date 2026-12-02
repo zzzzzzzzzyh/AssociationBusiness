@@ -5,7 +5,7 @@ import {resolve, extname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
-import {LogicIndexEngine, SqliteIndexStore, lintKnowledgeBase, loadLayersConfig, saveLayersConfig, loadContextProfiles, saveContextProfile, loadModelConfig, saveModelConfig, loadNodes, saveNode, deleteNode, updateNodeStatus, loadOverrides, LayersConfigFileSchema, LogicNodeFrontmatterSchema, ContextProfileSchema, ModelConfigSchema, ContextSchema, SafeIdSchema, OverrideRecordSchema} from '@logic-index/core';
+import {LogicIndexEngine, SqliteIndexStore, lintKnowledgeBase, loadLayersConfig, saveLayersConfig, loadContextProfiles, saveContextProfile, loadModelConfig, saveModelConfig, loadNodes, saveNode, deleteNode, updateNodeStatus, LayersConfigFileSchema, LogicNodeFrontmatterSchema, ContextProfileSchema, ModelConfigSchema, ContextSchema, SafeIdSchema} from '@logic-index/core';
 import {mineDocument} from '@logic-index/miner';
 export interface WebAdminOptions {rootDir:string; dbPath?:string; host?:string; port?:number}
 class HttpError extends Error {constructor(readonly status:number,message:string){super(message);}}
@@ -13,7 +13,7 @@ const MASK='********';
 const CAP=20*1024*1024;
 async function body(req:IncomingMessage){const chunks:Buffer[]=[];let size=0;for await(const chunk of req){size+=chunk.length;if(size>CAP)throw new HttpError(413,'Request exceeds 20 MB');chunks.push(Buffer.from(chunk));}return Buffer.concat(chunks);}
 function json(data:Buffer){try{return JSON.parse(data.toString('utf8'));}catch{throw new HttpError(400,'Invalid JSON');}}
-const Query=z.object({mode:z.enum(['queryNodesWithContext','lookupByTags']).default('queryNodesWithContext'),query:z.string().optional(),tags:z.array(z.string()).default([]),context:ContextSchema.optional(),layers:z.array(SafeIdSchema).optional(),includeDrafts:z.boolean().optional(),includeGlobal:z.boolean().optional(),refId:z.string().optional(),limit:z.number().int().nonnegative().max(1000).optional()});
+const Query=z.object({mode:z.enum(['queryNodesWithContext','lookupByTags']).default('queryNodesWithContext'),query:z.string().optional(),tags:z.array(z.string()).default([]),context:ContextSchema.optional(),layers:z.array(SafeIdSchema).optional(),includeDrafts:z.boolean().optional(),includeGlobal:z.boolean().optional(),limit:z.number().int().nonnegative().max(1000).optional()});
 /** Starts a listening server. Close the returned server to release HTTP and SQLite resources. */
 export async function createWebAdminServer(options:WebAdminOptions){
  const root=resolve(options.rootDir),store=new SqliteIndexStore(options.dbPath?resolve(root,options.dbPath):join(root,'.logic-index','web.sqlite')),engine=new LogicIndexEngine(root,store);
@@ -50,8 +50,6 @@ export async function createWebAdminServer(options:WebAdminOptions){
  const dir=join(root,'.logic-index','uploads');await mkdir(dir,{recursive:true});const filePath=join(dir,randomUUID()+extname(v.filename).toLowerCase());await writeFile(filePath,file);
  const generated=await mineDocument({...v,filePath,rootDir:root,sourceName:v.sourceName??v.filename});return saved({nodes:generated},201);
  }
- if(path==='/api/overrides'){if(method==='GET')return send(200,await loadOverrides(root));if(method==='POST'){const v=OverrideRecordSchema.parse({id:randomUUID(),created_at:new Date().toISOString(),...await input()});await find(v.rule_id);if((await loadOverrides(root)).some(o=>o.id===v.id))throw new HttpError(409,'Override ID already exists');const {saveOverride}=await import('@logic-index/core');await saveOverride(root,v);store.putOverride(v);return send(201,v);}}
- const override=path.match(/^\/api\/overrides\/([^/]+)$/);if(override&&method==='DELETE'){SafeIdSchema.parse(override[1]);if(!await engine.revokeOverride(override[1]))throw new HttpError(404,'Unknown override');return send(200,{deleted:true});}
  if(path==='/api/query'&&method==='POST'){const v=Query.parse(await input());const lint=await lintKnowledgeBase(root);if(!lint.valid)return send(400,{error:'Fix lint errors before querying',lint});const updated=await rebuild();if(!updated.rebuilt)return send(400,{error:'Index rebuild failed',index:updated});return send(200,v.mode==='lookupByTags'?await engine.lookupByTags(v):await engine.queryNodesWithContext(v));}
  throw new HttpError(404,'Not found');
  }catch(e){send(e instanceof HttpError?e.status:e instanceof z.ZodError||e instanceof URIError?400:500,{error:e instanceof Error?e.message:String(e)});}};queue=queue.then(run,run);});

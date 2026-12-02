@@ -1,5 +1,5 @@
 {
-  "name": "logic-index-engine",
+  "name": "LogicIndexEngine",
   "version": "0.1.0",
   "private": true,
   "description": "Domain-agnostic multi-layer business logic index and agent guidance engine",

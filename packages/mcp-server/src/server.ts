@@ -2,7 +2,7 @@ import { join, resolve } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { ContextSchema, LogicIndexEngine, OverrideRecordSchema, SqliteIndexStore } from '@logic-index/core';
+import { ContextSchema, LogicIndexEngine, SqliteIndexStore } from '@logic-index/core';
 
 export interface LogicIndexMcpServerOptions {
   rootDir: string;
@@ -55,20 +55,15 @@ export async function createLogicIndexMcpServer(options: LogicIndexMcpServerOpti
       inputSchema: filters, annotations: readOnly,
     }, async args => result(await engine.getIndexManifest(args), 'manifest'));
     server.registerTool('query_nodes_with_context', {
-      description: 'Retrieve full rule cards, one-hop dependencies, conflicts and valid overrides with strict context filtering. Limit applies to ranked seeds; global and related nodes may increase the returned count.',
+      description: 'Retrieve full rule cards, one-hop dependencies and conflicts with strict context filtering. Limit applies to ranked seeds; global and related nodes may increase the returned count.',
       inputSchema: { ...filters, query: z.string().optional(), tags: z.array(z.string()).optional(),
-        limit: z.number().int().nonnegative().optional(), refId: z.string().optional() }, annotations: readOnly,
+        limit: z.number().int().nonnegative().optional() }, annotations: readOnly,
     }, async args => result(await engine.queryNodesWithContext(args), 'result'));
     server.registerTool('lookup_by_tags', {
-      description: 'Find active rules in enable_tag_lookup layers by tags, with matching overrides. Includes global rules unless includeGlobal is false.',
+      description: 'Find active rules in enable_tag_lookup layers by tags. Includes global rules unless includeGlobal is false.',
       inputSchema: { tags: z.array(z.string()), context: ContextSchema.optional(),
-        refId: z.string().optional(), includeGlobal: z.boolean().optional() }, annotations: readOnly,
+        includeGlobal: z.boolean().optional() }, annotations: readOnly,
     }, async args => result(await engine.lookupByTags(args), 'nodes'));
-    server.registerTool('register_override', {
-      description: 'Persist an approved exception to an existing rule scoped to target context, optionally a reference and expiry. Provide a reason and human approver. An existing ID replaces that override.',
-      inputSchema: OverrideRecordSchema.omit({ created_at: true }).extend({ id: OverrideRecordSchema.shape.id.optional() }),
-      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
-    }, async args => result(await engine.registerOverride(args), 'override'));
     server.registerTool('rebuild_index', {
       description: 'Validate and rebuild the index after workspace edits. Returns the refreshed manifest.',
       inputSchema: {}, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
