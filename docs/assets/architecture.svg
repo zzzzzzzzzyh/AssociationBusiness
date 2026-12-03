@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="540" viewBox="0 0 1120 540" role="img" aria-labelledby="title desc">
+  <title id="title">LogicIndexEngine 架构：从业务资料到 Agent</title>
+  <desc id="desc">文档经后台队列提取规则，代码、规则包和手工录入进入 Web 管理台。管理台在 SQLite 保存、审核和发布规则，再由同一服务的 MCP 端点向 Agent 提供检索。Agent 提交的规则回到待审队列。对话模型和向量模型均可选。</desc>
+  <defs>
+    <pattern id="grid" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="#d9e0eb"/></pattern>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M1 1l7 4-7 4" fill="none" stroke="#606e85" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></marker>
+    <marker id="return" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M1 1l7 4-7 4" fill="none" stroke="#7555a9" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></marker>
+  </defs>
+  <style>
+    text{font-family:system-ui,"Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif;fill:#202b3e}
+    .title{font-size:34px;font-weight:750}.head{font-size:23px;font-weight:700}
+    .card-title{font-size:21px;font-weight:700}.body{font-size:16px;fill:#485873}
+    .small{font-size:14px;fill:#485873}.label{font-size:15px;font-weight:700}
+    .flow{fill:none;stroke:#606e85;stroke-width:2.2;marker-end:url(#arrow)}
+    .suggest{fill:none;stroke:#7555a9;stroke-width:2;stroke-dasharray:6 5;marker-end:url(#return)}
+    .icon{fill:none;stroke:currentColor;stroke-width:2.3;stroke-linecap:round;stroke-linejoin:round}
+  </style>
+  <rect width="1120" height="540" rx="26" fill="#f4f7fb"/>
+  <rect x="1" y="1" width="1118" height="538" rx="25" fill="url(#grid)" stroke="#d9e0eb"/>
+  <text class="title" x="42" y="58">从业务资料到可检索的规则</text>
+  <text class="body" x="44" y="87">LogicIndexEngine · 一套规则库，两种使用入口</text>
+
+  <!-- Shared service boundary -->
+  <rect x="283" y="115" width="588" height="298" rx="22" fill="#fff" stroke="#bccce4" stroke-width="1.5"/>
+  <text class="head" x="306" y="151">LogicIndexEngine 服务</text>
+  <rect x="733" y="131" width="114" height="28" rx="14" fill="#eaf0fa"/>
+  <text class="small" x="790" y="150" text-anchor="middle">Web 与 MCP</text>
+
+  <!-- Sources -->
+  <rect x="42" y="174" width="191" height="93" rx="15" fill="#fff4de" stroke="#dfbf83"/>
+  <g class="icon" style="color:#9b641a" transform="translate(57 190)"><path d="M2 1h12l6 6v16H2zM14 1v6h6M6 12h9M6 17h9"/></g>
+  <text class="card-title" x="88" y="209">业务文档</text>
+  <text class="body" x="58" y="239">上传后进入提取队列</text>
+  <rect x="42" y="281" width="191" height="85" rx="15" fill="#fff4de" stroke="#dfbf83"/>
+  <g class="icon" style="color:#9b641a" transform="translate(56 300)"><path d="M7 2l-6 7 6 7m8-14 6 7-6 7"/></g>
+  <text class="card-title" x="88" y="319">其他来源</text>
+  <text class="body" x="58" y="345">代码 · 规则包 · 手动</text>
+  <path class="flow" d="M233 215H305"/>
+  <path class="flow" d="M233 321H305"/>
+  <text class="small" x="269" y="303" text-anchor="middle">导入</text>
+
+  <!-- Ingestion and storage -->
+  <rect x="306" y="177" width="218" height="68" rx="13" fill="#eef3ff" stroke="#b7c7eb"/>
+  <text class="label" x="323" y="204">后台提取队列</text>
+  <text class="small" x="323" y="225">读取文档，拆分或归并规则</text>
+  <path class="flow" d="M415 245V275"/>
+  <rect x="306" y="277" width="218" height="89" rx="13" fill="#eef3ff" stroke="#b7c7eb"/>
+  <text class="card-title" x="323" y="311">Web 管理台</text>
+  <text class="body" x="323" y="340">编辑草稿 · 审核发布</text>
+  <path class="flow" d="M524 322H567"/>
+
+  <rect x="569" y="177" width="278" height="94" rx="13" fill="#e7f7f4" stroke="#9acfc8"/>
+  <g class="icon" style="color:#237467" transform="translate(584 192)"><path d="M8 2v5m8-5v5M5 7h14v4a7 7 0 0 1-7 7h0a7 7 0 0 1-7-7zM12 18v6"/></g>
+  <text class="card-title" x="622" y="212">MCP /mcp</text>
+  <text class="body" x="585" y="246">检索、读取与提交待审规则</text>
+  <rect x="569" y="292" width="278" height="74" rx="13" fill="#e7f7f4" stroke="#9acfc8"/>
+  <text class="card-title" x="585" y="322">SQLite 规则库</text>
+  <text class="small" x="585" y="347">规则、修订、任务和检索索引</text>
+  <path class="flow" d="M705 292V273"/>
+
+  <!-- Consumers and the submission route -->
+  <rect x="921" y="174" width="157" height="126" rx="15" fill="#e8f8f3" stroke="#9acfc8"/>
+  <g class="icon" style="color:#237467" transform="translate(937 191)"><rect x="1" y="5" width="22" height="15" rx="4"/><path d="M12 1v4M7 12h1m8 0h1M8 16h8"/></g>
+  <text class="card-title" x="971" y="209">Agent</text>
+  <text class="body" x="938" y="242">查询已发布规则</text>
+  <text class="body" x="938" y="268">提交新规则或修订</text>
+  <path class="flow" d="M848 210H918"/>
+  <path class="suggest" d="M921 257H850"/>
+  <path class="suggest" d="M846 267H858V390H414V369"/>
+  <rect x="623" y="378" width="95" height="23" rx="11" fill="#fff"/>
+  <text class="small" x="671" y="394" text-anchor="middle">提交后待审</text>
+
+  <!-- Optional capabilities -->
+  <rect x="283" y="442" width="588" height="64" rx="16" fill="#f2ebfc" stroke="#d4c4e9"/>
+  <text class="label" x="307" y="469">可选模型</text>
+  <text class="body" x="307" y="491">对话模型辅助提取规则 · 向量模型辅助语义检索</text>
+  <path class="suggest" d="M414 442V416"/>
+  <path class="suggest" d="M705 442V416"/>
+</svg>
