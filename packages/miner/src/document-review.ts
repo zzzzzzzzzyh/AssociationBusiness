@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { EmbeddingClient, tokenizeSearch, type LogicNode, type ModelConfig, type RuleInput, type RuleWorkspace } from '@logic-index/core';
+import { EmbeddingClient, rankPublishedCandidates, tokenizeSearch, type LogicNode, type ModelConfig, type RuleInput, type RuleWorkspace } from '@logic-index/core';
 import { extractJson } from './llm.js';
 
 const normalize = (text: string) => text.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
@@ -17,16 +17,17 @@ const decisionSchema = z.object({ decisions: z.array(z.object({
 })) });
 
 export async function reviewDocumentRules(
-  rules: RuleInput[], published: LogicNode[], workspace: RuleWorkspace,
+  rules: RuleInput[], workspace: RuleWorkspace,
   config: ModelConfig, signal?: AbortSignal,
 ) {
-  const exact = new Set(published.map(rule => JSON.stringify([normalize(rule.title), normalize(rule.body)])));
-  const fresh = rules.filter(rule => !exact.has(JSON.stringify([normalize(rule.title), normalize(rule.body)])));
-  const known = published.map(rule => ({ rule, title: terms(rule.title), body: terms(rule.body), tags: new Set(rule.tags) }));
+  const store = workspace.engine.store;
+  const fresh = store.readSnapshot(() => rules.filter(rule =>
+    !store.hasPublishedExact({ layers: [rule.layer] }, rule.title, rule.body.trim())));
+  const duplicateIds = new Set<string>();
   const comparisons: { draft: RuleInput; candidates: LogicNode[] }[] = [];
   const embeddings = new EmbeddingClient(config);
   const vectors = new Map<string, Float32Array>();
-  if (embeddings.enabled && known.length) {
+  if (embeddings.enabled) {
     for (let offset = 0; offset < fresh.length; offset += 8) {
       const batch = fresh.slice(offset, offset + 8);
       try {
@@ -41,16 +42,28 @@ export async function reviewDocumentRules(
   for (const draft of fresh) {
     signal?.throwIfAborted();
     const vector = vectors.get(draft.id);
-    const semantic = new Set(vector ? workspace.engine.store.vectorSearch(vector, 0.85) : []);
+    const { known, semantic } = store.readSnapshot(() => {
+      const scope = { layers: [draft.layer] };
+      const ranked = rankPublishedCandidates(store, {
+        ...scope, query: draft.title + '\n' + draft.body, tags: draft.tags, limit: 16,
+      }, vector, { minimumVectorScore: 0.85 });
+      return { known: store.publishedNodes(scope, ranked.ids), semantic: new Set(ranked.semantic) };
+    });
+    const titleText = normalize(draft.title), bodyText = normalize(draft.body);
+    if (known.some(rule => normalize(rule.title) === titleText && normalize(rule.body) === bodyText)) {
+      duplicateIds.add(draft.id);
+      continue;
+    }
     const title = terms(draft.title), body = terms(draft.body), tags = new Set(draft.tags);
     const candidates = known.flatMap(existing => {
-      const headline = overlap(title, existing.title);
-      const text = overlap(body, existing.body);
-      const labels = overlap(tags, existing.tags);
-      const near = normalize(draft.title) === normalize(existing.rule.title) ||
+      const headline = overlap(title, terms(existing.title));
+      const text = overlap(body, terms(existing.body));
+      const labels = overlap(tags, new Set(existing.tags));
+      const near = titleText === normalize(existing.title) ||
         headline >= 0.6 || text >= 0.65 || (labels > 0 && (headline >= 0.45 || text >= 0.5));
-      if (!near && !semantic.has(existing.rule.id)) return [];
-      return [{ rule: existing.rule, score: 2 * headline + text + 0.2 * labels + Number(semantic.has(existing.rule.id)) }];
+      const vectorMatch = semantic.has(existing.id);
+      if (!near && !vectorMatch) return [];
+      return [{ rule: existing, score: 2 * headline + text + 0.2 * labels + Number(vectorMatch) }];
     }).sort((a, b) => b.score - a.score || a.rule.id.localeCompare(b.rule.id))
       .slice(0, 3).map(item => item.rule);
     if (candidates.length) comparisons.push({ draft, candidates });
@@ -96,5 +109,5 @@ export async function reviewDocumentRules(
     for (const { target } of revisions.values()) counts.set(target.id, (counts.get(target.id) ?? 0) + 1);
     for (const [id, { target }] of revisions) if (counts.get(target.id)! > 1) revisions.delete(id);
   }
-  return { rules: fresh.filter(rule => !skip.has(rule.id)), revisions, review };
+  return { rules: fresh.filter(rule => !skip.has(rule.id) && !duplicateIds.has(rule.id)), revisions, review };
 }

@@ -51,7 +51,7 @@ const extractionPrompt = [
   'Use one short topic title per business question, preferably 4–16 Chinese characters for Chinese text. Leave article numbers, conditions, thresholds and outcomes out of the title.',
   'Merge fragments that answer the same business question, even across article boundaries. Split different business questions even if they are in one article.',
   'Write concise, maintainable rules in the source language. Keep conditions, limits, prohibitions, necessary exceptions and whether a provision is mandatory or advisory. Do not copy whole paragraphs, invent requirements, or include implementation details.',
-  'Choose specific business objects or operations as flat tags, not incidental words copied from a passage. Use existing_tags for synonyms and near-equivalents. Put only genuinely missing business categories in new_tags. Both lists may be empty.',
+  'Choose tags after writing each individual card, based on what that card governs. Put exact values from existing_tags in reuse_tags when they match the business concept. Use new_tags only for useful categories not already covered. Both lists may be empty.',
   'source_indices must be indices of supporting fragments in this batch. Multiple rules may cite the same fragment. Return an empty array if no actionable rule exists.',
   'Reuse a prior title only when the new evidence answers the same business question. Use distinct titles for different questions.',
   RuleTagsDescription,
@@ -98,9 +98,10 @@ export async function mineDocument(o: MineDocumentOptions): Promise<LogicNode[]>
 async function mineClauses(o: MineDocumentOptions, clauses: DocumentClause[], workspace: RuleWorkspace) {
   const config = o.modelConfig ?? await loadModelConfig(o.rootDir);
   const source = o.sourceName?.trim() || basename(o.filePath);
-  const published = workspace.publishedInLayer(o.layer);
+  const scope = { layers: [o.layer] };
+  const store = workspace.engine.store;
   const vocabulary = new Map<string, string>();
-  for (const rule of published) for (const tag of rule.tags) {
+  for (const tag of store.publishedTags(scope)) {
     const key = tag.normalize('NFKC').toLowerCase();
     if (!vocabulary.has(key)) vocabulary.set(key, tag);
   }
@@ -142,8 +143,8 @@ async function mineClauses(o: MineDocumentOptions, clauses: DocumentClause[], wo
       clause.text.trim().split(/\r?\n/)[0].replace(/^#+\s*/, '').slice(0, 120), clause.text));
   o.signal?.throwIfAborted();
   if (!rules.length) return [];
-  if (!usedModel || !published.length) return workspace.importMined(rules);
-  const reviewed = await reviewDocumentRules(rules, published, workspace, config, o.signal);
+  if (!usedModel || !store.hasPublished(scope)) return workspace.importMined(rules);
+  const reviewed = await reviewDocumentRules(rules, workspace, config, o.signal);
   o.signal?.throwIfAborted();
   return reviewed.rules.length ? workspace.importMined(reviewed.rules, reviewed) : [];
 }

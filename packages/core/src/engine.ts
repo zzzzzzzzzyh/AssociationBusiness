@@ -1,7 +1,7 @@
 import { matchesGlob } from 'node:path';
 import { loadModelConfig } from './config.js';
 import { EmbeddingClient } from './embedding.js';
-import { SqliteIndexStore, type IndexStore } from './store.js';
+import { SqliteIndexStore, type IndexStore, type PublishedScope } from './store.js';
 import { RuleWorkspace } from './workspace.js';
 import { ManifestEntrySchema, type QueryOptions, type QueryResult, type LogicNode, type ConflictReport } from './types.js';
 
@@ -12,6 +12,40 @@ const normalizePath = (path: string) => path.replaceAll('\\', '/').replace(/^\.\
 function pathMatches(path: string, pattern: string) {
   pattern = normalizePath(pattern);
   return matchesGlob(path, pattern) || matchesGlob(path, pattern.replace(/\/$/, '') + '/**');
+}
+
+function rankedSeeds(ranked: string[][], limit = 30) {
+  const scores = new Map<string, number>();
+  for (const list of ranked) {
+    list.forEach((id, rank) => scores.set(id, (scores.get(id) ?? 0) + 1 / (61 + rank)));
+  }
+  return [...scores].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, limit).map(([id]) => id);
+}
+
+const relatedIds = (node: LogicNode) => [...node.relations.depends_on, ...node.relations.conflicts_with];
+
+/** Rank candidate IDs within one read snapshot. Callers decide which cards and relations to load. */
+export function rankPublishedCandidates(
+  store: IndexStore, options: QueryOptions, vector?: Float32Array | null,
+  { manifestFallback = false, minimumVectorScore = -1 } = {},
+) {
+  const scope = { layers: options.layers };
+  const ranked: string[][] = [];
+  if (options.tags?.length) ranked.push(store.lookupTags(options.tags, scope));
+  if (options.code_paths?.length) {
+    const paths = options.code_paths.map(normalizePath);
+    ranked.push(store.publishedPaths(scope).filter(rule =>
+      rule.paths.some(pattern => paths.some(path => pathMatches(path, pattern))),
+    ).map(rule => rule.id));
+  }
+  if (options.query?.trim()) ranked.push(store.search(options.query, scope));
+  const semantic = vector ? store.vectorSearch(vector, minimumVectorScore, scope) : [];
+  if (vector) ranked.push(semantic);
+  if (manifestFallback || !ranked.length) ranked.push(store.publishedIds(scope));
+  const ids = rankedSeeds(ranked, options.limit);
+  const selected = new Set(ids);
+  return { ids, semantic: semantic.filter(id => selected.has(id)) };
 }
 
 export class LogicIndexEngine {
@@ -41,9 +75,7 @@ export class LogicIndexEngine {
   }
 
   getRules(ids: string[], includeNeighbors = true) {
-    return this.store.readSnapshot(() => this.expand(
-      this.store.getNodes().filter(node => node.status === 'ACTIVE'), ids, includeNeighbors,
-    ));
+    return this.store.readSnapshot(() => this.expandPublished({}, ids, includeNeighbors));
   }
 
   private expand(all: LogicNode[], seeds: string[], includeNeighbors = true): QueryResult {
@@ -58,16 +90,35 @@ export class LogicIndexEngine {
       for (const node of all) if (node.relations.conflicts_with.some(id => seedSet.has(id))) selected.add(node.id);
     }
 
-    const nodes = [...selected].map(id => {
-      const node = eligible.get(id)!;
-      return {
-        ...node,
-        relations: {
-          depends_on: node.relations.depends_on.filter(target => eligible.has(target)),
-          conflicts_with: node.relations.conflicts_with.filter(target => eligible.has(target)),
-        },
-      };
-    });
+    return this.formatResult([...selected].map(id => eligible.get(id)!), eligible);
+  }
+
+  private expandPublished(scope: PublishedScope, ids: string[], includeNeighbors = true): QueryResult {
+    const seeds = this.store.publishedNodes(scope, ids);
+    const nodesById = new Map(seeds.map(node => [node.id, node]));
+    const ordered = [...new Set(ids)].filter(id => nodesById.has(id));
+    if (includeNeighbors && ordered.length) {
+      const neighbors = [...new Set([
+        ...ordered.flatMap(id => relatedIds(nodesById.get(id)!)),
+        ...this.store.incomingConflicts(scope, ordered),
+      ])].filter(id => !nodesById.has(id));
+      for (const node of this.store.publishedNodes(scope, neighbors)) nodesById.set(node.id, node);
+      ordered.push(...neighbors.filter(id => nodesById.has(id)));
+    }
+    const nodes = ordered.map(id => nodesById.get(id)!);
+    const unseenReferences = [...new Set(nodes.flatMap(relatedIds))].filter(id => !nodesById.has(id));
+    const eligible = new Set([...ordered, ...this.store.publishedIds(scope, unseenReferences)]);
+    return this.formatResult(nodes, eligible);
+  }
+
+  private formatResult(selected: LogicNode[], eligible: ReadonlySet<string> | ReadonlyMap<string, LogicNode>): QueryResult {
+    const nodes = selected.map(node => ({
+      ...node,
+      relations: {
+        depends_on: node.relations.depends_on.filter(target => eligible.has(target)),
+        conflicts_with: node.relations.conflicts_with.filter(target => eligible.has(target)),
+      },
+    }));
     const byId = new Map(nodes.map(node => [node.id, node]));
     const layers = new Map((this.store.getConfig()?.layers ?? []).map(layer => [layer.id, layer]));
     const conflicts: ConflictReport[] = [];
@@ -102,6 +153,7 @@ export class LogicIndexEngine {
     const query = options.query?.trim();
     const vector = query ? await new EmbeddingClient(await loadModelConfig(this.rootDir)).embed(query) : undefined;
     return this.store.readSnapshot(() => {
+      if (!options.includeDrafts) return this.queryPublished(options, manifestFallback, query, vector);
       const eligible = this.queryNodes(options).filter(node => this.eligible(node, options));
       const ids = new Set(eligible.map(node => node.id));
       const ranked: string[][] = [];
@@ -116,16 +168,17 @@ export class LogicIndexEngine {
       if (vector) ranked.push(this.store.vectorSearch(vector));
       if (manifestFallback || !ranked.length) ranked.push(eligible.map(node => node.id));
 
-      const scores = new Map<string, number>();
-      for (const list of ranked) {
-        list.filter(id => ids.has(id)).forEach((id, rank) => scores.set(id, (scores.get(id) ?? 0) + 1 / (61 + rank)));
-      }
-      const seeds = [...scores]
-        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-        .slice(0, options.limit ?? 30).map(([id]) => id);
+      const seeds = rankedSeeds(ranked.map(list => list.filter(id => ids.has(id))), options.limit);
       seeds.push(...eligible.filter(global).map(node => node.id));
       return this.expand(eligible, seeds);
     });
+  }
+
+  private queryPublished(options: QueryOptions, manifestFallback: boolean, query?: string, vector?: Float32Array | null) {
+    const scope = { layers: options.layers };
+    const { ids: seeds } = rankPublishedCandidates(this.store, { ...options, query }, vector, { manifestFallback });
+    seeds.push(...this.store.lookupTags(['global', 'global_style'], scope));
+    return this.expandPublished(scope, seeds);
   }
 
   searchRules(options: Omit<QueryOptions, 'includeDrafts'> = {}) {
@@ -136,9 +189,8 @@ export class LogicIndexEngine {
 
   async lookupByTags(options: { tags: string[]; includeGlobal?: boolean }) {
     return this.store.readSnapshot(() => {
-      const ids = new Set(this.store.lookupTags(options.tags));
-      return this.store.getNodes().filter(node => node.status === 'ACTIVE'
-        && (ids.has(node.id) || (options.includeGlobal !== false && global(node))));
+      const tags = options.includeGlobal === false ? options.tags : [...options.tags, 'global', 'global_style'];
+      return this.store.publishedNodes({}, this.store.lookupTags(tags, {}));
     });
   }
 

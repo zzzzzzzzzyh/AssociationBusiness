@@ -19,6 +19,15 @@ export class RuleWorkspaceError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
 
+export type RuleMatch = { id: string; match: 'title' | 'body' | 'text' | 'vector' };
+export type RuleConflictCandidate = { id: string; match: RuleMatch['match'] | 'pending_revision'; status: 'ACTIVE' | 'DRAFT'; title?: string };
+
+export class RuleDuplicateError extends RuleWorkspaceError {
+  constructor(readonly matches: RuleConflictCandidate[]) {
+    super(409, `Similar rule: ${matches.map(match => match.id).join(', ')}. Check it before proposing a new rule.`);
+  }
+}
+
 /** Serialize writes from the Web, CLI and MCP, including index builds. SQLite
  * releases the lease if the writer process exits. Readers use another database. */
 export async function withWorkspaceWrite<T>(root: string, write: () => Promise<T>): Promise<T> {
@@ -259,19 +268,32 @@ export class RuleWorkspace {
     });
   }
 
-  async propose(input: Omit<RuleInput, 'id' | 'status' | 'provenance' | 'citation'> & { source?: string }, targetId?: string, confirmDistinct = false) {
+  async propose(
+    input: Omit<RuleInput, 'id' | 'status' | 'provenance' | 'citation'> & { source?: string },
+    targetId?: string, confirmDistinct = false, similar: RuleMatch[] = [],
+  ) {
     return this.change(state => {
       layerFor(state.config, input.layer);
       if (targetId) {
         const target = state.nodes.get(targetId);
         if (target?.status !== 'ACTIVE') throw new RuleWorkspaceError(404, 'Unknown active rule');
         if (target.layer !== input.layer) throw new RuleWorkspaceError(400, 'Revision must use the original rule layer');
-        if (state.drafts.has(targetId)) throw new RuleWorkspaceError(409, 'A revision is already awaiting review');
+        if (state.drafts.has(targetId)) throw new RuleDuplicateError([{ id: targetId, match: 'pending_revision', status: 'DRAFT' }]);
       } else if (!confirmDistinct) {
-        const key = (value: string) => value.normalize('NFKC').toLowerCase().replace(/\s+/g, '');
-        const duplicate = [...candidates(state).values()].find(rule => rule.layer === input.layer && rule.status !== 'DEPRECATED' &&
-          (key(rule.title) === key(input.title) || key(rule.body) === key(input.body)));
-        if (duplicate) throw new RuleWorkspaceError(409, `Similar rule: ${duplicate.id}. Check it before proposing a new rule.`);
+        const key = (value: string) => value.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+        const title = key(input.title), body = key(input.body);
+        const matches = new Map<string, RuleConflictCandidate>();
+        for (const rule of [...state.drafts.values(), ...state.nodes.values()]) {
+          if (rule.layer !== input.layer || rule.status === 'DEPRECATED' || matches.has(rule.id)) continue;
+          const match = key(rule.body) === body ? 'body' : key(rule.title) === title ? 'title' : undefined;
+          if (match) matches.set(rule.id, { id: rule.id, match, status: rule.status, ...(rule.status === 'ACTIVE' ? { title: rule.title } : {}) });
+        }
+        for (const candidate of similar) {
+          const rule = state.nodes.get(candidate.id);
+          if (rule?.status !== 'ACTIVE' || rule.layer !== input.layer || matches.has(rule.id)) continue;
+          matches.set(rule.id, { ...candidate, status: 'ACTIVE', title: rule.title });
+        }
+        if (matches.size) throw new RuleDuplicateError([...matches.values()].slice(0, 5));
       }
       const { source, ...fields } = input;
       const previous = targetId ? state.nodes.get(targetId) : undefined;

@@ -19,18 +19,36 @@ export function tokenizeSearch(text: string): string[] {
 
 export type RuleChange = { id: string; node?: LogicNode; vector?: Float32Array | null };
 export type DraftChange = { id: string; node?: LogicNode };
+export type PublishedScope = { layers?: string[] };
 
 export interface IndexStore {
   getNodes(): LogicNode[];
+  hasPublished(scope: PublishedScope): boolean;
+  hasPublishedExact(scope: PublishedScope, title: string, body: string): boolean;
+  publishedTags(scope: PublishedScope): string[];
+  publishedIds(scope: PublishedScope, ids?: string[]): string[];
+  publishedNodes(scope: PublishedScope, ids: string[]): LogicNode[];
+  publishedPaths(scope: PublishedScope): { id: string; paths: string[] }[];
+  incomingConflicts(scope: PublishedScope, ids: string[]): string[];
   getDrafts(): LogicNode[];
   getConfig(): LayersConfigFile | undefined;
   hasRules(): boolean;
   readSnapshot<T>(read: () => T): T;
-  lookupTags(tags: string[]): string[];
-  search(query: string): string[];
-  vectorSearch(vector: Float32Array, minimum?: number): string[];
+  lookupTags(tags: string[], scope?: PublishedScope): string[];
+  search(query: string, scope?: PublishedScope): string[];
+  vectorSearch(vector: Float32Array, minimum?: number, scope?: PublishedScope): string[];
   commit(nodes: RuleChange[], drafts: DraftChange[], config?: LayersConfigFile, rebuild?: boolean): void;
   close(): void;
+}
+
+const idsIn = 'SELECT value FROM json_each(?)';
+const status = "json_extract(n.data,'$.status')";
+const layer = "json_extract(n.data,'$.layer')";
+function publishedFilter(scope?: PublishedScope) {
+  if (!scope) return { sql: '1', params: [] };
+  return scope.layers
+    ? { sql: `${status} = 'ACTIVE' AND ${layer} IN (${idsIn})`, params: [JSON.stringify(scope.layers)] }
+    : { sql: `${status} = 'ACTIVE'`, params: [] };
 }
 
 export class SqliteIndexStore implements IndexStore {
@@ -46,6 +64,10 @@ export class SqliteIndexStore implements IndexStore {
       CREATE TABLE IF NOT EXISTS tag_mappings(tag TEXT NOT NULL,node_id TEXT NOT NULL,PRIMARY KEY(tag,node_id));
       CREATE TABLE IF NOT EXISTS node_relations(source TEXT NOT NULL,target TEXT NOT NULL,type TEXT NOT NULL,PRIMARY KEY(source,target,type));
       CREATE VIRTUAL TABLE IF NOT EXISTS nodes_fts USING fts5(id UNINDEXED,content);
+      CREATE INDEX IF NOT EXISTS nodes_status_layer ON nodes(json_extract(data,'$.status'),json_extract(data,'$.layer'),id);
+      CREATE INDEX IF NOT EXISTS nodes_published_title ON nodes(json_extract(data,'$.title'))
+        WHERE json_extract(data,'$.status')='ACTIVE';
+      CREATE INDEX IF NOT EXISTS relations_target_type ON node_relations(target,type,source);
     `);
     try {
       this.migrateRuleLevels();
@@ -112,26 +134,92 @@ export class SqliteIndexStore implements IndexStore {
   getNodes() { return this.db.prepare('SELECT data FROM nodes ORDER BY id').all().map(row => parseRuleData(JSON.parse(row.data as string))); }
   getDrafts() { return this.db.prepare('SELECT data FROM rule_drafts ORDER BY id').all().map(row => parseRuleData(JSON.parse(row.data as string))); }
 
-  lookupTags(tags: string[]) {
-    if (!tags.length) return [];
-    return this.db.prepare(`SELECT DISTINCT node_id FROM tag_mappings WHERE tag IN (${tags.map(() => '?').join(',')}) ORDER BY node_id`)
-      .all(...tags).map(row => row.node_id as string);
+  hasPublished(scope: PublishedScope) {
+    const { sql, params } = publishedFilter(scope);
+    return Boolean(this.db.prepare(`SELECT 1 FROM nodes n WHERE ${sql} LIMIT 1`).get(...params));
   }
 
-  search(query: string) {
+  hasPublishedExact(scope: PublishedScope, title: string, body: string) {
+    const { sql, params } = publishedFilter(scope);
+    return Boolean(this.db.prepare(`
+      SELECT 1 FROM nodes n WHERE ${sql}
+      AND json_extract(n.data,'$.title')=? AND json_extract(n.data,'$.body')=? LIMIT 1
+    `).get(...params, title, body));
+  }
+
+  publishedTags(scope: PublishedScope) {
+    const { sql, params } = publishedFilter(scope);
+    return this.db.prepare(`
+      SELECT DISTINCT t.tag FROM tag_mappings t JOIN nodes n ON n.id=t.node_id
+      WHERE ${sql} ORDER BY t.tag
+    `).all(...params).map(row => row.tag as string);
+  }
+
+  publishedIds(scope: PublishedScope, ids?: string[]) {
+    if (ids?.length === 0) return [];
+    const { sql, params } = publishedFilter(scope);
+    return this.db.prepare(`SELECT n.id FROM nodes n WHERE ${sql}${ids ? ` AND n.id IN (${idsIn})` : ''} ORDER BY n.id`)
+      .all(...params, ...(ids ? [JSON.stringify(ids)] : [])).map(row => row.id as string);
+  }
+
+  publishedNodes(scope: PublishedScope, ids: string[]) {
+    if (!ids.length) return [];
+    const { sql, params } = publishedFilter(scope);
+    return this.db.prepare(`SELECT n.data FROM nodes n WHERE n.id IN (${idsIn}) AND ${sql} ORDER BY n.id`)
+      .all(JSON.stringify(ids), ...params).map(row => parseRuleData(JSON.parse(row.data as string)));
+  }
+
+  publishedPaths(scope: PublishedScope) {
+    const { sql, params } = publishedFilter(scope);
+    return this.db.prepare(`
+      SELECT n.id,json_extract(n.data,'$.code_paths') AS paths FROM nodes n
+      WHERE ${sql} AND json_array_length(n.data,'$.code_paths') > 0 ORDER BY n.id
+    `).all(...params).map(row => ({ id: row.id as string, paths: JSON.parse(row.paths as string) as string[] }));
+  }
+
+  incomingConflicts(scope: PublishedScope, ids: string[]) {
+    if (!ids.length) return [];
+    const { sql, params } = publishedFilter(scope);
+    return this.db.prepare(`
+      SELECT DISTINCT n.id FROM node_relations r JOIN nodes n ON n.id=r.source
+      WHERE r.target IN (${idsIn}) AND r.type='conflicts_with' AND ${sql} ORDER BY n.id
+    `).all(JSON.stringify(ids), ...params).map(row => row.id as string);
+  }
+
+  lookupTags(tags: string[], scope?: PublishedScope) {
+    if (!tags.length) return [];
+    const { sql, params } = publishedFilter(scope);
+    const join = scope ? 'JOIN nodes n ON n.id=t.node_id' : '';
+    return this.db.prepare(`
+      SELECT DISTINCT t.node_id FROM tag_mappings t ${join}
+      WHERE t.tag IN (${idsIn}) AND ${sql} ORDER BY t.node_id
+    `).all(JSON.stringify(tags), ...params).map(row => row.node_id as string);
+  }
+
+  search(query: string, scope?: PublishedScope) {
     const tokens = tokenizeSearch(query);
     if (!tokens.length) return [];
-    return this.db.prepare('SELECT id FROM nodes_fts WHERE nodes_fts MATCH ? ORDER BY bm25(nodes_fts),id')
-      .all(tokens.map(token => '"' + token + '"').join(' OR ')).map(row => row.id as string);
+    const { sql, params } = publishedFilter(scope);
+    const join = scope ? 'JOIN nodes n ON n.id=nodes_fts.id' : '';
+    return this.db.prepare(`
+      SELECT nodes_fts.id FROM nodes_fts ${join}
+      WHERE nodes_fts MATCH ? AND ${sql} ORDER BY bm25(nodes_fts),nodes_fts.id
+    `).all(tokens.map(token => '"' + token + '"').join(' OR '), ...params).map(row => row.id as string);
   }
 
-  vectorSearch(vector: Float32Array, minimum = -1) {
-    return this.db.prepare('SELECT id,embedding FROM nodes WHERE embedding IS NOT NULL').all()
-      .map(row => ({ id: row.id as string, vector: new Float32Array(Uint8Array.from(row.embedding as Uint8Array).buffer) }))
-      .filter(row => row.vector.length === vector.length)
-      .map(row => ({ id: row.id, score: cosineSimilarity(vector, row.vector) }))
-      .filter(row => row.score >= minimum)
-      .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id)).map(row => row.id);
+  vectorSearch(vector: Float32Array, minimum = -1, scope?: PublishedScope) {
+    const { sql, params } = publishedFilter(scope);
+    const matches: {id:string; score:number}[] = [];
+    const rows = this.db.prepare(`SELECT n.id,n.embedding FROM nodes n WHERE length(n.embedding)=? AND ${sql}`);
+    const records = typeof rows.iterate === 'function'
+      ? rows.iterate(vector.byteLength, ...params)
+      : rows.all(vector.byteLength, ...params); // Node 22.12 lacks statement iteration.
+    for (const row of records) {
+      const stored = new Float32Array(Uint8Array.from(row.embedding as Uint8Array).buffer);
+      const score = cosineSimilarity(vector, stored);
+      if (score >= minimum) matches.push({ id: row.id as string, score });
+    }
+    return matches.sort((a, b) => b.score - a.score || a.id.localeCompare(b.id)).map(row => row.id);
   }
 
   commit(nodes: RuleChange[], drafts: DraftChange[], config?: LayersConfigFile, rebuild = false) {

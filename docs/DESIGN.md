@@ -88,6 +88,8 @@ Web 上传接口 `POST /api/miner/upload` 返回 HTTP 202 和任务信息。进�
 - `get_rules`：通过规则 ID 读取全文，可包含一跳关联。
 - `propose_rule`：提交待审草稿。传入目标规则 ID 可建议修订。工具说明内置规则粒度、标题和标签要求。
 
+提交新规则前，MCP 在同层检查标题和正文是否重复，也会用较高的文本相似度以及可用的向量查找已发布候选。命中后不会写入草稿，返回 `RULE_REVIEW_REQUIRED`、候选 ID、命中方式、状态和下一步操作。已发布候选可用 `get_rules` 核对。待审候选应在 Web 确认。只有确定是不同业务问题时，才以 `confirm_distinct: true` 重新提交。
+
 Web 默认监听本机。远程接入时，可通过 HTTPS 反向代理仅对外提供 `/mcp`，服务端设置 `LOGIC_INDEX_MCP_TOKEN`，客户端使用 Bearer 令牌。Web 监听非回环地址时，MCP 需要配置令牌。
 
 ## 8. 存储、交换与维护

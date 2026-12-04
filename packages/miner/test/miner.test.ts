@@ -1,4 +1,4 @@
-﻿import test from 'node:test';
+import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,writeFile,readFile,mkdir,rm} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -92,10 +92,10 @@ test('CLI lint and build create a persistent SQLite index and manifest',async t=
 });
 test('model extraction groups document fragments and preserves manual tags',async t=>{
  const root=await fixture(t),dir=join(root,'source');await mkdir(dir);await writeFile(join(dir,'order.ts'),source);let calls=0;
- const server=createServer((req,res)=>{let body='';req.on('data',chunk=>body+=chunk);req.on('end',()=>{calls++;const input=JSON.parse(body);assert.equal(input.response_format.type,'json_object');const doc=input.messages[0].content.startsWith('Extract actionable');res.setHeader('Content-Type','application/json');res.end(JSON.stringify({choices:[{message:{content:JSON.stringify(doc?{cards:[{title:'协会收费要求',body:'会员须缴费；支出须审批。',tags:['fees'],source_indices:[0,1]}]}:{cards:[{title:'审批约束',body:'OrderService 只有负责人可以审批'}]})}}]}));});});
+ const server=createServer((req,res)=>{let body='';req.on('data',chunk=>body+=chunk);req.on('end',()=>{calls++;const input=JSON.parse(body);assert.equal(input.response_format.type,'json_object');const doc=input.messages[0].content.startsWith('Extract actionable');res.setHeader('Content-Type','application/json');res.end(JSON.stringify({choices:[{message:{content:JSON.stringify(doc?{cards:[{title:'协会收费要求',body:'会员须缴费；支出须审批。',tags:['fees'],source_indices:[0,1]}]}:{cards:[{title:'审批约束',body:'OrderService 只有负责人可以审批',tags:['orders','审批权限']}]})}}]}));});});
  await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));t.after(()=>new Promise<void>((r,reject)=>server.close(e=>e?reject(e):r())));const address=server.address();assert.ok(address&&typeof address==='object');
  const modelConfig=ModelConfigSchema.parse({enabled:true,baseUrl:`http://127.0.0.1:${address.port}/v1`,apiKey:'test',chatModel:'test'});
- const options={dir,rootDir:root,tags:['orders'],layer:'baseline',modelConfig};await mineCode(options);await mineCode(options);assert.equal(calls,1);
+ const options={dir,rootDir:root,tags:['orders'],layer:'baseline',modelConfig};const [code]=await mineCode(options);assert.deepEqual(code.tags,['orders','审批权限']);await mineCode(options);assert.equal(calls,1);
  const filePath=join(root,'policy.md');await writeFile(filePath,'第一条 会员必须缴费。\n第二条 支出必须审批。');const nodes=await mineDocument({filePath,rootDir:root,layer:'baseline',tags:['policy','fees'],modelConfig});assert.equal(nodes.length,1);assert.equal(nodes[0].title,'协会收费要求');assert.equal(nodes[0].body,'会员须缴费；支出须审批。');assert.deepEqual(nodes[0].tags,['policy','fees']);assert.equal(nodes[0].citation,undefined);assert.equal(calls,2);
 });
 

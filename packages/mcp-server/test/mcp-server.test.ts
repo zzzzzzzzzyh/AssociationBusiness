@@ -73,6 +73,33 @@ test('advertises five tools with input schemas', async t => {
   }
 });
 
+test('proposal duplicate responses describe published and pending recovery paths', async t => {
+  const { client } = await setup(t);
+  const published = await client.callTool({ name: 'get_rules', arguments: { ids: ['NODE-001'] } }) as CallToolResult;
+  const [rule] = published.structuredContent?.nodes as { title: string; body: string; layer: string }[];
+  const duplicate = await client.callTool({
+    name: 'propose_rule', arguments: { title: rule.title, body: rule.body, layer: rule.layer },
+  }) as CallToolResult;
+  assert.equal(duplicate.isError, true);
+  assert.equal(duplicate.structuredContent?.code, 'RULE_REVIEW_REQUIRED');
+  assert.equal(duplicate.structuredContent?.submitted, false);
+  const publishSteps = duplicate.structuredContent?.next_steps as Record<string, unknown>;
+  assert.deepEqual(publishSteps.read_published, {
+    tool: 'get_rules', arguments: { ids: ['NODE-001'], include_neighbors: false },
+  });
+
+  const proposal = { title: 'Approval records', body: 'Keep approval records for each request.', layer: rule.layer };
+  const created = await client.callTool({ name: 'propose_rule', arguments: proposal }) as CallToolResult;
+  assert.equal(created.structuredContent?.status, 'DRAFT');
+  const pending = await client.callTool({ name: 'propose_rule', arguments: proposal }) as CallToolResult;
+  const pendingSteps = pending.structuredContent?.next_steps as Record<string, unknown>;
+  assert.equal(pending.isError, true);
+  assert.equal(pendingSteps.read_published, undefined);
+  assert.deepEqual(pendingSteps.review_in_web, {
+    rule_ids: [created.structuredContent?.id], reason: 'Pending drafts require human review in the Web admin.',
+  });
+});
+
 test('Streamable HTTP requires its token and submits drafts to the shared rule database', async t => {
   const rootDir = await mkdtemp(join(tmpdir(), 'logic-index-http-'));
   const token = 'integration-test-token';

@@ -23,6 +23,27 @@ async function fixture(t:{after:(fn:()=>Promise<void>)=>void}){
  }
  return {root,engine,add,input,config};
 }
+
+test('published search loads only selected cards and keeps scoped relationships', async t => {
+ const {engine,add}=await fixture(t);
+ add('match',{body:'refund eligibility',tags:['billing'],code_paths:['src/refund/**'],
+  relations:{depends_on:['dependency','outside'],conflicts_with:[]}});
+ add('dependency');
+ add('outside',{layer:'advice',body:'refund eligibility',tags:['global','billing']});
+ add('incoming',{relations:{depends_on:[],conflicts_with:['match']}});
+ add('global',{tags:['global']});
+ add('draft',{status:'DRAFT',body:'refund eligibility',tags:['billing']});
+ t.mock.method(engine.store,'getNodes',()=>{throw new Error('Search must not load the entire rule table');});
+
+ const result=await engine.searchRules({query:'refund',tags:['billing'],layers:['base'],limit:1});
+ assert.deepEqual(result.nodes.map(node=>node.id),['match','global','dependency','incoming']);
+ assert.deepEqual(result.nodes[0].relations.depends_on,['dependency']);
+ assert.deepEqual(result.conflicts.map(conflict=>conflict.nodes.map(node=>node.id)),[['incoming','match']]);
+ assert.deepEqual((await engine.searchRules({code_paths:['src/refund/index.ts'],limit:1})).nodes[0].id,'match');
+ assert.deepEqual(engine.getRules(['match'],false).nodes.map(node=>node.id),['match']);
+ assert.deepEqual((await engine.lookupByTags({tags:['billing'],includeGlobal:false})).map(node=>node.id),['match','outside']);
+});
+
 test('older rule constraints and applicability remain searchable in the body',async t=>{
  const {root,engine,add}=await fixture(t);
  const previous=add('old-rule',{body:'Retain the original body.'});
