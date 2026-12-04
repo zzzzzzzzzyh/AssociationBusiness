@@ -126,6 +126,10 @@ export class RuleWorkspace {
     return this.store.readSnapshot(() => [...candidates(readState(this.store, this.getConfig())).values()]);
   }
 
+  publishedInLayer(layer: string) {
+    return this.store.getNodes().filter(rule => rule.status === 'ACTIVE' && rule.layer === layer);
+  }
+
   lint() {
     return this.store.readSnapshot(() => {
       const state = readState(this.store, this.getConfig());
@@ -255,12 +259,19 @@ export class RuleWorkspace {
     });
   }
 
-  async propose(input: Omit<RuleInput, 'id' | 'status' | 'provenance' | 'citation'> & { source?: string }, targetId?: string) {
+  async propose(input: Omit<RuleInput, 'id' | 'status' | 'provenance' | 'citation'> & { source?: string }, targetId?: string, confirmDistinct = false) {
     return this.change(state => {
       layerFor(state.config, input.layer);
       if (targetId) {
-        if (state.nodes.get(targetId)?.status !== 'ACTIVE') throw new RuleWorkspaceError(404, 'Unknown active rule');
+        const target = state.nodes.get(targetId);
+        if (target?.status !== 'ACTIVE') throw new RuleWorkspaceError(404, 'Unknown active rule');
+        if (target.layer !== input.layer) throw new RuleWorkspaceError(400, 'Revision must use the original rule layer');
         if (state.drafts.has(targetId)) throw new RuleWorkspaceError(409, 'A revision is already awaiting review');
+      } else if (!confirmDistinct) {
+        const key = (value: string) => value.normalize('NFKC').toLowerCase().replace(/\s+/g, '');
+        const duplicate = [...candidates(state).values()].find(rule => rule.layer === input.layer && rule.status !== 'DEPRECATED' &&
+          (key(rule.title) === key(input.title) || key(rule.body) === key(input.body)));
+        if (duplicate) throw new RuleWorkspaceError(409, `Similar rule: ${duplicate.id}. Check it before proposing a new rule.`);
       }
       const { source, ...fields } = input;
       const previous = targetId ? state.nodes.get(targetId) : undefined;
@@ -271,13 +282,30 @@ export class RuleWorkspace {
     });
   }
 
-  async importMined(rules: RuleInput[]) {
+  async importMined(rules: RuleInput[], options: {
+    revisions?: ReadonlyMap<string, { target: LogicNode; body: string }>;
+    review?: ReadonlySet<string>;
+  } = {}) {
     return this.change(state => rules.map(input => {
+      const revision = options.revisions?.get(input.id);
+      if (revision) {
+        const current = state.nodes.get(revision.target.id);
+        const pending = state.drafts.get(revision.target.id);
+        if (pending?.body === revision.body) return pending;
+        if (current?.status === 'ACTIVE' && current.layer === input.layer && !pending && sameContent(current, revision.target)) {
+          const revised = normalizeRule({
+            ...current, status: 'DRAFT', body: revision.body,
+            tags: [...new Set([...current.tags, ...input.tags])],
+          });
+          setRule(state, revised);
+          return revised;
+        }
+      }
       const previous = state.drafts.get(input.id) ?? state.nodes.get(input.id);
       if (previous) return previous;
       const layer = layerFor(state.config, input.layer);
       const provenance = newProvenance(input.provenance.source ?? input.citation?.source, input.provenance.method ?? 'package', input.provenance.created_at);
-      const rule = normalizeRule({ ...input, provenance, status: layer.require_review ? 'DRAFT' : 'ACTIVE' });
+      const rule = normalizeRule({ ...input, provenance, status: layer.require_review || revision || options.review?.has(input.id) ? 'DRAFT' : 'ACTIVE' });
       setRule(state, rule);
       return rule;
     }), rules.map(rule => rule.layer));

@@ -6,7 +6,7 @@ import {fileURLToPath} from 'node:url';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {createServer} from 'node:http';
-import {ModelConfigSchema,SqliteIndexStore,indexPath} from '@logic-index/core';
+import {ModelConfigSchema,RuleWorkspace,SqliteIndexStore,indexPath,parseRuleData} from '@logic-index/core';
 import {extractCodeSignals,mineCode,mineDocument,extractDocumentClauses,sanitizeBusinessText} from '@logic-index/miner';
 const packageRoot=fileURLToPath(new URL('../../',import.meta.url));
 const run=promisify(execFile);
@@ -23,6 +23,43 @@ class OrderService {
  approveOrder() { if (!allowed) { throw new Error('只有负责人可以审批'); } }
 }
 describe('订单审批',()=> { it('已关闭订单不能审批',()=>{}); });`;
+
+test('document mining reuses same-layer tags and proposes a revision in one comparison call', async t => {
+ const root=await fixture(t);
+ const store=new SqliteIndexStore(indexPath(root));
+ const workspace=new RuleWorkspace({rootDir:root,store});
+ const requests: unknown[]=[];
+ const server=createServer(async(req,res)=>{
+  let body='';
+  for await(const chunk of req)body+=chunk;
+  const payload=JSON.parse(JSON.parse(body).messages[1].content);
+  requests.push(payload);
+  const result=Array.isArray(payload)
+   ? {decisions:[{id:payload[0].draft.id,action:'revise',target_id:'FEE',body:'应公示会费标准，并至少提前三十天公布。'}]}
+   : {cards:[{title:'会费标准公示',body:'应至少提前三十天公布会费标准。',reuse_tags:['会费'],new_tags:['会费','公示'],source_indices:[0]}]};
+  res.setHeader('Content-Type','application/json');
+  res.end(JSON.stringify({choices:[{message:{content:JSON.stringify(result)}}]}));
+ });
+ try {
+  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
+  const address=server.address();assert.ok(address&&typeof address!=='string');
+  const original=parseRuleData({id:'FEE',layer:'business-baseline',title:'会费标准公示',status:'ACTIVE',tags:['会费'],body:'应公示会费标准。'});
+  await workspace.importMined([original]);
+  await workspace.setStatus(original.id,'ACTIVE');
+  const filePath=join(root,'fees.md');await writeFile(filePath,'第一条 应至少提前三十天公布会费标准。');
+  const modelConfig=ModelConfigSchema.parse({enabled:true,baseUrl:`http://127.0.0.1:${address.port}/v1`,apiKey:'test',chatModel:'test'});
+  const [draft]=await mineDocument({filePath,rootDir:root,layer:original.layer,workspace,modelConfig});
+  assert.equal(requests.length,2);
+  assert.deepEqual((requests[0] as { existing_tags:string[] }).existing_tags,['会费']);
+  assert.equal(draft.id,original.id);
+  assert.deepEqual(draft.tags,['会费','公示']);
+  assert.equal(draft.status,'DRAFT');
+  assert.equal(workspace.publishedInLayer(original.layer)[0].body,original.body);
+ } finally {
+  store.close();
+  if(server.listening)await new Promise<void>((resolve,reject)=>server.close(error=>error?reject(error):resolve()));
+ }
+});
 test('AST signals, identifiers, stable hash and source changes',async t=>{
  const dir=await fixture(t);await writeFile(join(dir,'order.ts'),source);
  const result=await extractCodeSignals(dir);assert.deepEqual(new Set(result.signals.map(s=>s.type)),new Set(['state','guard','permission','test']));assert.ok(result.identifiers.includes('OrderService'));assert.ok(result.identifiers.includes('approveOrder'));assert.ok(result.signals.some(s=>s.messages.includes('只有负责人可以审批')));

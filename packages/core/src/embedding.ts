@@ -3,5 +3,38 @@ export function cosineSimilarity(a:Float32Array,b:Float32Array){if(a.length!==b.
 export class EmbeddingClient {
  constructor(readonly config:ModelConfig){}
  get enabled(){return this.config.enabled&&this.config.embeddingEnabled!==false&&!!modelConnection(this.config,'embedding').baseUrl&&!!this.config.embeddingModel;}
- async embed(input:string):Promise<Float32Array|null>{if(!this.enabled)return null;const {baseUrl,apiKey}=modelConnection(this.config,'embedding');const r=await fetch(baseUrl.replace(/\/$/,'')+'/embeddings',{method:'POST',headers:{'Content-Type':'application/json',...(apiKey?{Authorization:`Bearer ${apiKey}`}:{})},body:JSON.stringify({model:this.config.embeddingModel,input}),signal:AbortSignal.timeout(30000)});if(!r.ok)throw new Error(`Embedding request failed: ${r.status}`);const d=await r.json() as {data?:{embedding?:number[]}[]};const v=d.data?.[0]?.embedding;if(!v?.length||!v.every(n=>typeof n==='number'&&Number.isFinite(n)))throw new Error('Invalid embedding response');return new Float32Array(v);}
+ private async request(input: string | string[], signal?: AbortSignal) {
+   const {baseUrl,apiKey}=modelConnection(this.config,'embedding');
+   const timeout = AbortSignal.timeout(30_000);
+   const response = await fetch(baseUrl.replace(/\/$/,'')+'/embeddings', {
+     method:'POST', headers:{'Content-Type':'application/json',...(apiKey?{Authorization:`Bearer ${apiKey}`}:{})},
+     body:JSON.stringify({model:this.config.embeddingModel,input}),
+     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+   });
+   if (!response.ok) throw new Error(`Embedding request failed: ${response.status}`);
+   return (await response.json() as {data?: {index?: number; embedding?: number[]}[]}).data;
+ }
+ private vector(values?: number[]) {
+   if (!Array.isArray(values) || !values.length || !values.every(n => typeof n === 'number' && Number.isFinite(Math.fround(n)))) {
+     throw new Error('Invalid embedding response');
+   }
+   return new Float32Array(values);
+ }
+ async embed(input: string, signal?: AbortSignal): Promise<Float32Array | null> {
+   if (!this.enabled) return null;
+   return this.vector((await this.request(input, signal))?.[0]?.embedding);
+ }
+ async embedMany(input: string[], signal?: AbortSignal): Promise<Float32Array[]> {
+   if (!this.enabled || !input.length) return [];
+   if (input.length === 1) return [(await this.embed(input[0], signal))!];
+   const response = await this.request(input, signal);
+   if (!Array.isArray(response) || response.length !== input.length) throw new Error('Invalid embedding batch');
+   const ordered = new Map<number, Float32Array>();
+   for (const [position, item] of response.entries()) {
+     const index = item.index ?? position;
+     if (!Number.isInteger(index) || index < 0 || index >= input.length || ordered.has(index)) throw new Error('Invalid embedding index');
+     ordered.set(index, this.vector(item.embedding));
+   }
+   return input.map((_, index) => ordered.get(index)!);
+ }
 }

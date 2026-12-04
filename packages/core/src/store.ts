@@ -28,7 +28,7 @@ export interface IndexStore {
   readSnapshot<T>(read: () => T): T;
   lookupTags(tags: string[]): string[];
   search(query: string): string[];
-  vectorSearch(vector: Float32Array): string[];
+  vectorSearch(vector: Float32Array, minimum?: number): string[];
   commit(nodes: RuleChange[], drafts: DraftChange[], config?: LayersConfigFile, rebuild?: boolean): void;
   close(): void;
 }
@@ -125,11 +125,12 @@ export class SqliteIndexStore implements IndexStore {
       .all(tokens.map(token => '"' + token + '"').join(' OR ')).map(row => row.id as string);
   }
 
-  vectorSearch(vector: Float32Array) {
+  vectorSearch(vector: Float32Array, minimum = -1) {
     return this.db.prepare('SELECT id,embedding FROM nodes WHERE embedding IS NOT NULL').all()
       .map(row => ({ id: row.id as string, vector: new Float32Array(Uint8Array.from(row.embedding as Uint8Array).buffer) }))
       .filter(row => row.vector.length === vector.length)
       .map(row => ({ id: row.id, score: cosineSimilarity(vector, row.vector) }))
+      .filter(row => row.score >= minimum)
       .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id)).map(row => row.id);
   }
 

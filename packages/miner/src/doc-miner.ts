@@ -5,8 +5,9 @@ import {fileURLToPath} from 'node:url';
 import {basename,extname} from 'node:path';
 import {createHash} from 'node:crypto';
 import {z} from 'zod';
-import {loadModelConfig,importMinedRules,type RuleInput,type RuleWorkspace,LogicNodeFrontmatterSchema,RuleTagsDescription,type LogicNode,type ModelConfig} from '@logic-index/core';
+import {loadModelConfig,SqliteIndexStore,indexPath,type RuleInput,RuleWorkspace,LogicNodeFrontmatterSchema,RuleTagsDescription,type LogicNode,type ModelConfig} from '@logic-index/core';
 import {extractJson} from './llm.js';
+import { reviewDocumentRules } from './document-review.js';
 export interface DocumentClause{clause:string;text:string;start:number;end:number}
 export interface MineDocumentOptions{filePath:string;layer:string;rootDir:string;tags?:string[];sourceName?:string;modelConfig?:ModelConfig;maxClauses?:number;dbPath?:string;workspace?:RuleWorkspace;signal?:AbortSignal}
 const run=promisify(execFile);
@@ -39,15 +40,19 @@ const cardsSchema = z.object({ cards: z.array(z.object({
   title: z.string().trim().min(1).max(48).regex(/^[^\r\n]+$/),
   body: z.string().trim().min(1),
   tags: z.array(z.string().trim().min(1)).default([]),
+  reuse_tags: z.array(z.string().trim().min(1)).default([]),
+  new_tags: z.array(z.string().trim().min(1)).default([]),
   source_indices: z.array(z.number().int().nonnegative()).min(1),
 })) });
 type Card = z.infer<typeof cardsSchema>['cards'][number];
 const extractionPrompt = [
-  'Extract actionable business rules. Return JSON {"cards":[{"title":"会费收取范围","body":"简明的业务要求","tags":["会费","收费"],"source_indices":[0]}]}.',
+  'Extract actionable business rules. Return JSON {"cards":[{"title":"会费收取范围","body":"简明的业务要求","reuse_tags":["会费"],"new_tags":[],"source_indices":[0]}]}.',
+  'Write a card only when the source supports a concrete business decision, requirement, prohibition or exception. Skip background, historical milestones, proposed legislation, governance goals and descriptive wording that does not regulate the business itself.',
   'Use one short topic title per business question, preferably 4–16 Chinese characters for Chinese text. Leave article numbers, conditions, thresholds and outcomes out of the title.',
   'Merge fragments that answer the same business question, even across article boundaries. Split different business questions even if they are in one article.',
   'Write concise, maintainable rules in the source language. Keep conditions, limits, prohibitions, necessary exceptions and whether a provision is mandatory or advisory. Do not copy whole paragraphs, invent requirements, or include implementation details.',
-  'Classify with independent tags. source_indices must be indices of supporting fragments in this batch. Multiple rules may cite the same fragment. Return an empty array if no actionable rule exists.',
+  'Choose specific business objects or operations as flat tags, not incidental words copied from a passage. Use existing_tags for synonyms and near-equivalents. Put only genuinely missing business categories in new_tags. Both lists may be empty.',
+  'source_indices must be indices of supporting fragments in this batch. Multiple rules may cite the same fragment. Return an empty array if no actionable rule exists.',
   'Reuse a prior title only when the new evidence answers the same business question. Use distinct titles for different questions.',
   RuleTagsDescription,
 ].join(' ');
@@ -80,20 +85,41 @@ export async function mineDocument(o: MineDocumentOptions): Promise<LogicNode[]>
   }
   o.signal?.throwIfAborted();
   const clauses = (await extractDocumentClauses(o.filePath, o.signal)).slice(0, o.maxClauses);
+  if (!clauses.length) return [];
+  if (o.workspace) return mineClauses(o, clauses, o.workspace);
+  const store = new SqliteIndexStore(indexPath(o.rootDir, o.dbPath));
+  try {
+    return await mineClauses(o, clauses, new RuleWorkspace({ rootDir: o.rootDir, store }));
+  } finally {
+    store.close();
+  }
+}
+
+async function mineClauses(o: MineDocumentOptions, clauses: DocumentClause[], workspace: RuleWorkspace) {
   const config = o.modelConfig ?? await loadModelConfig(o.rootDir);
   const source = o.sourceName?.trim() || basename(o.filePath);
+  const published = workspace.publishedInLayer(o.layer);
+  const vocabulary = new Map<string, string>();
+  for (const rule of published) for (const tag of rule.tags) {
+    const key = tag.normalize('NFKC').toLowerCase();
+    if (!vocabulary.has(key)) vocabulary.set(key, tag);
+  }
   const grouped = new Map<string, Card & { paragraphs: Set<string> }>();
   let usedModel = false;
   for (const fragments of batches(clauses)) {
     o.signal?.throwIfAborted();
     const result = await extractJson(config, extractionPrompt, {
-      fragments, prior_topics: [...grouped.values()].slice(-100).map(card => card.title),
+      fragments, existing_tags: [...vocabulary.values()],
+      prior_topics: [...grouped.values()].slice(-100).map(card => card.title),
     }, cardsSchema, { timeoutMs: 120_000, signal: o.signal });
     if (!result) break;
     usedModel = true;
     const available = new Set(fragments.map(fragment => fragment.index));
     for (const card of result.cards) {
       if (card.source_indices.some(index => !available.has(index))) throw new Error('模型返回了不属于当前批次的来源片段编号。');
+      const resolved = (tag: string) => vocabulary.get(tag.normalize('NFKC').toLowerCase());
+      card.tags = [...card.reuse_tags.flatMap(tag => resolved(tag) ?? []),
+        ...[...card.new_tags, ...card.tags].map(tag => resolved(tag) ?? tag)];
       const key = topicKey(card.title);
       const existing = grouped.get(key);
       if (existing) {
@@ -115,6 +141,10 @@ export async function mineDocument(o: MineDocumentOptions): Promise<LogicNode[]>
     : clauses.map(clause => makeRule([clause.clause, clause.text],
       clause.text.trim().split(/\r?\n/)[0].replace(/^#+\s*/, '').slice(0, 120), clause.text));
   o.signal?.throwIfAborted();
-  return o.workspace ? o.workspace.importMined(rules) : importMinedRules(o.rootDir, rules, o.dbPath);
+  if (!rules.length) return [];
+  if (!usedModel || !published.length) return workspace.importMined(rules);
+  const reviewed = await reviewDocumentRules(rules, published, workspace, config, o.signal);
+  o.signal?.throwIfAborted();
+  return reviewed.rules.length ? workspace.importMined(reviewed.rules, reviewed) : [];
 }
 

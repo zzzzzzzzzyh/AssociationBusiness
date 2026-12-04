@@ -20,6 +20,7 @@ function result(value: unknown, arrayKey: string): CallToolResult {
 }
 
 const ruleWritingGuidance = [
+  'Make a card only for a concrete business decision, requirement, prohibition or exception supported by the source. Skip background, historical milestones, reform goals, and proposed legislation that does not itself state an actionable business rule.',
   'Submit one draft per distinct business question. Keep branches and exceptions that answer the same question together.',
   'Use a short topic title, such as "活动报名资格", without embedding conditions, thresholds, or outcomes in the title.',
   'Write the rule in plain business language. Keep it as short as possible while preserving the scope, decision or constraint, and necessary exceptions.',
@@ -38,8 +39,8 @@ export async function createLogicIndexMcpServer(options: LogicIndexMcpServerOpti
     { name: '@logic-index/mcp-server', version: '0.1.0' },
     {
       instructions: [
-        'Use search_rules to check existing published rules before proposing a draft.',
-        'Use propose_rule with target_rule_id to revise an existing rule that answers the same business question.',
+        'Before extraction, call list_layers with the intended layer to obtain existing tags. Reuse them for equivalent business concepts. Suggest a new tag only when the existing vocabulary cannot express a useful business category. Tags may be empty.',
+        'Before submitting, use search_rules restricted to the target layer. Skip duplicates, revise compatible additions with target_rule_id, and ask for human judgment if the business scope or requirements conflict.',
         ruleWritingGuidance,
       ].join(' '),
     },
@@ -66,11 +67,11 @@ export async function createLogicIndexMcpServer(options: LogicIndexMcpServerOpti
     });
 
     server.registerTool('list_layers', {
-      description: 'List layer definitions and tags used by published rules.',
-      inputSchema: {}, annotations: readOnly,
-    }, async () => {
-      const definitions = await engine.listLayers();
-      const published = engine.store.getNodes().filter(node => node.status === 'ACTIVE');
+      description: 'List layer definitions and tags used by published rules. Pass layer to load that layer’s tag vocabulary before extracting rules.',
+      inputSchema: { layer: SafeIdSchema.optional() }, annotations: readOnly,
+    }, async ({ layer }) => {
+      const definitions = (await engine.listLayers()).filter(item => !layer || item.id === layer);
+      const published = layer ? workspace.publishedInLayer(layer) : engine.store.getNodes().filter(node => node.status === 'ACTIVE');
       const tags = [...new Set(published.flatMap(node => node.tags))].sort();
       return result({ layers: definitions, tags }, 'layers');
     });
@@ -101,18 +102,19 @@ export async function createLogicIndexMcpServer(options: LogicIndexMcpServerOpti
       code_paths: LogicNodeFrontmatterSchema.shape.code_paths.describe('Optional source code paths or globs. Keep paths and implementation identifiers out of the title and body.'),
       source: z.string().trim().min(1).optional().describe('Optional source name for a new rule, such as a document title or repository. Creation date and import method are recorded automatically.'),
       target_rule_id: SafeIdSchema.optional().describe('The active rule ID when proposing a revision of the same business rule. Omit for a new rule.'),
+      confirm_distinct: z.boolean().optional().describe('Set only after reviewing a reported similar rule and confirming that it answers a different business question.'),
     });
     server.registerTool('propose_rule', {
       description: 'Submit a new or revised rule as a draft for human review. ' + ruleWritingGuidance,
       inputSchema: proposal.shape,
       annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     }, async args => {
-      const { target_rule_id, ...input } = proposal.parse(args);
+      const { target_rule_id, confirm_distinct, ...input } = proposal.parse(args);
       const businessText = [input.title, input.body];
       if (businessText.some(value => sanitizeBusinessText(value) !== value.trim())) {
         throw new Error('Rule text contains technical identifiers or paths');
       }
-      const draft = await workspace.propose(input, target_rule_id);
+      const draft = await workspace.propose(input, target_rule_id, confirm_distinct);
       return result({ id: draft.id, status: draft.status }, 'draft');
     });
     return server;
